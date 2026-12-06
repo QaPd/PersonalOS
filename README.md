@@ -73,6 +73,20 @@ Pick how much Peanut may do at the top of its window:
 | Ask | Asks before running commands or changing files (Allow / Always allow in this chat / Don't allow) |
 | Auto | Works on its own; Claude Code's safety checks block risky actions |
 
+Under the message box, pick the model and the effort:
+
+- **Model**: Default (Claude Code's pick for your plan), an exact version (Opus 5.5, 5, 4.8, 4.7, 4.6; Sonnet 5.5,
+  5, 4.6; Haiku 5.5, 4.5; Fable 5.2, 5.1, 5), *Opus plans, Sonnet does* (Opus in Look mode, Sonnet once it gets
+  to work), or **Another model…** to type any model name, like `claude-opus-5-5`. A change applies from the
+  next message, also in a chat you already started. Fable can be billed to usage credits depending on your plan,
+  so Peanut asks before switching to it. If Claude Code answers with a different model than you picked (say the
+  model isn't on your plan), Peanut tells you.
+- **Effort**: Auto (the model's own default) or Low, Medium, High, Extra high, Max. Models that don't take a
+  level gray out (Haiku 4.5 takes none; Opus 4.6 and Sonnet 4.6 have no Extra high).
+
+The list lives in `MODEL_CHOICES` in `peanut_core.py`; it follows Claude Code's
+[model configuration page](https://code.claude.com/docs/en/model-config).
+
 Peanut runs Claude Code with your own sign-in, on your own PC. That's fine for you, but if you ever share
 PeanutOS with other people, Anthropic's rules say apps built on Claude Code should use API keys unless
 Anthropic approves otherwise.

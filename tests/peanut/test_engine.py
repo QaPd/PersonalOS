@@ -4,6 +4,7 @@
 Run: python3 tests/peanut/test_engine.py
 """
 
+import json
 import os
 import queue
 import shutil
@@ -165,7 +166,71 @@ def main():
     assert not os.path.exists(path)
     print("ok  delete chat")
 
-    # 10. Signed out shows setup
+    # 10. Models and effort
+    def last_args():
+        with open(os.path.join(home, "fake-claude-args.json")) as f:
+            return json.load(f)
+
+    def flag(args, name):
+        return args[args.index(name) + 1] if name in args else None
+
+    assert [m["id"] for m in state["models"]][:2] == ["default", "claude-opus-5-5"], state["models"][:2]
+    assert state["settings"]["model"] == "default" and state["settings"]["effort"] == "", state["settings"]
+    engine.handle({"type": "new_chat"})
+    rec.wait("history")
+    engine.handle({"type": "send", "text": "quick one", "mode": "ask"})
+    assert rec.wait("turn_end")["ok"]
+    assert engine.settings["default_is"] == "Opus 5.5", engine.settings  # learned from the first turn's init
+    args = last_args()
+    assert flag(args, "--model") == "default" and "--effort" not in args, args
+    print("ok  default model named, no effort flag:", engine.settings["default_is"])
+
+    engine.handle({"type": "set_model", "model": "claude-fable-5-2"})
+    assert rec.wait("settings")["settings"]["model"] == "default", "credits model needs a yes first"
+    engine.handle({"type": "set_model", "model": "claude-fable-5-2", "confirm_credits": True})
+    assert rec.wait("settings")["settings"]["model"] == "claude-fable-5-2"
+    engine.handle({"type": "set_model", "model": "-p"})
+    assert "isn't a model name" in rec.wait("notice")["text"]
+    assert rec.wait("settings")["settings"]["model"] == "claude-fable-5-2"
+    engine.handle({"type": "set_effort", "effort": "ultra"})
+    engine.handle({"type": "set_effort", "effort": "max"})
+    assert rec.wait("settings")["settings"]["effort"] == "max"
+    print("ok  credits model needs a yes, bad names and levels refused")
+
+    engine.handle({"type": "set_model", "model": "claude-opus-4-6"})
+    rec.wait("settings")
+    os.environ["CLAUDE_CODE_EFFORT_LEVEL"] = "low"
+    engine.handle({"type": "send", "text": "quick again", "mode": "ask"})
+    assert rec.wait("turn_end")["ok"]
+    args = last_args()
+    assert flag(args, "--model") == "claude-opus-4-6" and flag(args, "--effort") == "max", args
+    assert flag(args, "--resume"), "same chat should resume"
+    assert "CLAUDE_CODE_EFFORT_LEVEL" not in engine.claude_env()
+    os.environ.pop("CLAUDE_CODE_EFFORT_LEVEL")
+    engine.handle({"type": "set_model", "model": "claude-haiku-4-5"})
+    rec.wait("settings")
+    engine.handle({"type": "send", "text": "quick haiku", "mode": "ask"})
+    assert rec.wait("turn_end")["ok"]
+    args = last_args()
+    assert flag(args, "--model") == "claude-haiku-4-5" and "--effort" not in args, args
+    print("ok  model and effort flags (none for a model without effort)")
+
+    engine.handle({"type": "set_model", "model": "claude-opus-4-8"})
+    rec.wait("settings")
+    engine.handle({"type": "send", "text": "quick fallback", "mode": "ask"})
+    warn = rec.wait("notice", where=lambda e: e.get("level") == "warn")
+    assert warn["text"].startswith("Opus 5.5 is answering instead of Opus 4.8"), warn
+    rec.wait("turn_end")
+    print("ok  fallback noticed:", warn["text"][:60], "…")
+
+    with open(os.path.join(home, ".local/share/peanut/settings.json"), "w") as f:
+        json.dump({"mode": "auto", "model": "opus", "effort": "huge"}, f)
+    old = peanut_core.Peanut(lambda ev: None)
+    assert old.settings["model"] == "claude-opus-5-5" and old.settings["effort"] == "" and old.settings["mode"] == "auto", old.settings
+    old.shutdown()
+    print("ok  settings from the first Peanut carried over")
+
+    # 11. Signed out shows setup
     os.environ["FAKE_CLAUDE_LOGGED_OUT"] = "1"
     engine.handle({"type": "hello"})
     state = rec.wait("state")

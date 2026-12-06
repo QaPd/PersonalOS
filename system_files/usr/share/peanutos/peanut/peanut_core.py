@@ -31,7 +31,35 @@ CLAUDE_APP_TOOL = "/usr/bin/peanutos-claude-app"
 CLAUDE_INSTALL_URL = "https://claude.ai/install.sh"
 
 MODES = {"look": "plan", "ask": "default", "auto": "auto"}
-MODELS = ("", "opus", "sonnet", "haiku")
+
+# Effort: how much thinking Claude puts into an answer. "" means the model's own default.
+EFFORTS = ("low", "medium", "high", "xhigh", "max")
+_NO_XHIGH = ("low", "medium", "high", "max")
+# The models Peanut offers, by Claude Code's names for them (code.claude.com/docs/en/model-config,
+# platform.claude.com/docs/en/about-claude/model-deprecations; checked December 2026). "efforts" are the
+# levels the model takes (Claude Code runs a level it lacks as the next one down), "auto" is its own
+# default level, and "credits" marks models that can be billed to usage credits instead of the plan.
+MODEL_CHOICES = (
+    {"id": "default", "label": "Default", "group": "", "efforts": EFFORTS, "auto": ""},
+    {"id": "claude-opus-5-5", "label": "Opus 5.5", "group": "Newest", "efforts": EFFORTS, "auto": "medium"},
+    {"id": "claude-sonnet-5-5", "label": "Sonnet 5.5", "group": "Newest", "efforts": EFFORTS, "auto": "medium"},
+    {"id": "claude-haiku-5-5", "label": "Haiku 5.5", "group": "Newest", "efforts": EFFORTS, "auto": "medium"},
+    {"id": "claude-fable-5-2", "label": "Fable 5.2", "group": "Newest", "efforts": EFFORTS, "auto": "medium", "credits": True},
+    {"id": "opusplan", "label": "Opus plans, Sonnet does", "group": "Newest", "efforts": EFFORTS, "auto": ""},
+    {"id": "claude-opus-5", "label": "Opus 5", "group": "Earlier versions", "efforts": EFFORTS, "auto": "high"},
+    {"id": "claude-opus-4-8", "label": "Opus 4.8", "group": "Earlier versions", "efforts": EFFORTS, "auto": "high"},
+    {"id": "claude-opus-4-7", "label": "Opus 4.7", "group": "Earlier versions", "efforts": EFFORTS, "auto": "xhigh"},
+    {"id": "claude-opus-4-6", "label": "Opus 4.6", "group": "Earlier versions", "efforts": _NO_XHIGH, "auto": "high"},
+    {"id": "claude-sonnet-5", "label": "Sonnet 5", "group": "Earlier versions", "efforts": EFFORTS, "auto": "high"},
+    {"id": "claude-sonnet-4-6", "label": "Sonnet 4.6", "group": "Earlier versions", "efforts": _NO_XHIGH, "auto": "high"},
+    {"id": "claude-haiku-4-5", "label": "Haiku 4.5", "group": "Earlier versions", "efforts": (), "auto": ""},
+    {"id": "claude-fable-5-1", "label": "Fable 5.1", "group": "Earlier versions", "efforts": EFFORTS, "auto": "high", "credits": True},
+    {"id": "claude-fable-5", "label": "Fable 5", "group": "Earlier versions", "efforts": EFFORTS, "auto": "high", "credits": True},
+)
+# Settings from the first Peanut, which only had the family names.
+OLD_MODELS = {"": "default", "opus": "claude-opus-5-5", "sonnet": "claude-sonnet-5-5", "haiku": "claude-haiku-5-5"}
+# Any other model name you type: letters, digits and . _ : @ / - (no spaces, can't start with -), maybe [1m].
+CUSTOM_MODEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:@/-]{0,99}(\[1m\])?")
 PRE_ALLOWED = "mcp__peanutos__screenshot,mcp__peanutos__peanutos_status,mcp__peanutos__open_app"
 RISKY = re.compile(
     r"(^|[\s;&|(])(sudo|pkexec|rm|dd|mkfs\S*|shred|wipefs|chmod\s+-R|chown|systemctl|rpm-ostree|bootc|"
@@ -158,6 +186,39 @@ def approval_key(name, args):
     return name
 
 
+def valid_model(model):
+    return isinstance(model, str) and (
+        any(choice["id"] == model for choice in MODEL_CHOICES) or bool(CUSTOM_MODEL.fullmatch(model))
+    )
+
+
+def model_info(model):
+    """The MODEL_CHOICES entry for a model name, or a made-up one for a name you typed yourself."""
+    for choice in MODEL_CHOICES:
+        if choice["id"] == model:
+            return choice
+    low = str(model).lower()
+    return {"id": model, "label": model, "group": "Your model", "efforts": EFFORTS, "auto": "",
+            "credits": "fable" in low or "[1m]" in low, "custom": True}
+
+
+def known_model(reported):
+    """Which MODEL_CHOICES entry a model name Claude Code reports belongs to (it may add a date or [1m])."""
+    base = str(reported or "").replace("[1m]", "")
+    best = None
+    for choice in MODEL_CHOICES:
+        cid = choice["id"]
+        if cid.startswith("claude-") and (base == cid or re.fullmatch(re.escape(cid) + r"-\d{8}", base)):
+            if best is None or len(cid) > len(best["id"]):
+                best = choice
+    return best
+
+
+def model_name(reported):
+    choice = known_model(reported)
+    return choice["label"] if choice else str(reported or "")
+
+
 def plan_label(info):
     for key in ("subscriptionType", "subscription", "plan", "planName"):
         value = info.get(key)
@@ -233,10 +294,16 @@ class Peanut:
         os.makedirs(self.workspace, exist_ok=True)
         self.settings_path = os.path.join(self.dir, "settings.json")
         self.index_path = os.path.join(self.dir, "conversations.json")
-        self.settings = {"mode": "ask", "model": ""}
-        self.settings.update(self._load(self.settings_path, {}))
+        self.settings = {"mode": "ask", "model": "default", "effort": "", "default_is": ""}
+        saved = self._load(self.settings_path, {})
+        self.settings.update(saved if isinstance(saved, dict) else {})
         if self.settings.get("mode") not in MODES:
             self.settings["mode"] = "ask"
+        model = self.settings.get("model")
+        model = OLD_MODELS.get(model, model) if isinstance(model, str) else "default"
+        self.settings["model"] = model if valid_model(model) else "default"
+        if self.settings.get("effort") not in ("",) + EFFORTS:
+            self.settings["effort"] = ""
         self.conversations = [c for c in self._load(self.index_path, []) if isinstance(c, dict) and c.get("id")]
         self.current = None
         self.proc = None
@@ -260,7 +327,7 @@ class Peanut:
 
     @staticmethod
     def _save(path, value):
-        tmp = path + ".tmp"
+        tmp = f"{path}.{os.getpid()}-{threading.get_ident()}.tmp"  # two threads may save at once
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump(value, f, indent=1)
         os.replace(tmp, path)
@@ -314,15 +381,30 @@ class Peanut:
         elif kind == "set_mode" and msg.get("mode") in MODES:
             self.settings["mode"] = msg["mode"]
             self._save(self.settings_path, self.settings)
-        elif kind == "set_model" and msg.get("model", "") in MODELS:
-            self.settings["model"] = msg.get("model", "")
+        elif kind == "set_model":
+            self.set_model(msg.get("model"), msg.get("confirm_credits") is True)
+        elif kind == "set_effort" and msg.get("effort", "") in ("",) + EFFORTS:
+            self.settings["effort"] = msg.get("effort", "")
             self._save(self.settings_path, self.settings)
+            self.emit({"type": "settings", "settings": dict(self.settings)})
         elif kind == "setup":
             self.setup_action(str(msg.get("action", "")))
         elif kind == "open_link":
             url = str(msg.get("url", ""))
             if re.match(r"^https?://", url):
                 subprocess.Popen(["xdg-open", url], start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+    def set_model(self, model, confirmed_credits=False):
+        model = str(model or "").strip()
+        if not valid_model(model):
+            self.emit({"type": "notice", "level": "error",
+                       "text": f"“{short(model, 60)}” isn't a model name Peanut can use. Model names look like claude-opus-5-5."})
+        elif model_info(model).get("credits") and not confirmed_credits:
+            pass  # the window asks first; without a yes, keep the old model
+        else:
+            self.settings["model"] = model
+            self._save(self.settings_path, self.settings)
+        self.emit({"type": "settings", "settings": dict(self.settings)})
 
     def _idle(self):
         if self.proc:
@@ -358,6 +440,7 @@ class Peanut:
             "type": "state",
             "setup": self.setup_state(),
             "settings": dict(self.settings),
+            "models": [dict(choice, efforts=list(choice["efforts"])) for choice in MODEL_CHOICES],
             "conversations": conversations,
             "current": self.current,
             "running": bool(self.proc),
@@ -445,11 +528,20 @@ class Peanut:
         ]
         if os.path.exists(SYSTEM_PROMPT):
             args += ["--append-system-prompt-file", SYSTEM_PROMPT]
-        if self.settings.get("model"):
-            args += ["--model", self.settings["model"]]
+        # Always name the model: a resumed chat otherwise keeps the model it was saved with, and
+        # "default" switches it back to your account's default.
+        model = self.settings.get("model") or "default"
+        args += ["--model", model]
+        if self.effort_for(model):
+            args += ["--effort", self.effort_for(model)]
         if session:
             args += ["--resume", session]
         return args
+
+    def effort_for(self, model):
+        """The effort level to ask for, or "" to leave it to Claude Code (or the model takes none)."""
+        effort = self.settings.get("effort") or ""
+        return effort if effort in EFFORTS and model_info(model)["efforts"] else ""
 
     def claude_env(self):
         env = dict(os.environ)
@@ -458,6 +550,8 @@ class Peanut:
             env["PATH"] = local_bin + ":" + env.get("PATH", "/usr/bin:/bin")
         env["MCP_TOOL_TIMEOUT"] = "3600000"  # approvals and updates can take a while
         env.setdefault("MCP_TIMEOUT", "30000")
+        if self.effort_for(self.settings.get("model") or "default"):
+            env.pop("CLAUDE_CODE_EFFORT_LEVEL", None)  # it would win over the level picked in Peanut
         return env
 
     def send(self, text, mode=None):
@@ -477,7 +571,7 @@ class Peanut:
                 self._save(self.settings_path, self.settings)
             mode = self.settings["mode"]
             turn = {
-                "id": uuid.uuid4().hex, "mode": mode, "text": text,
+                "id": uuid.uuid4().hex, "mode": mode, "text": text, "model": self.settings.get("model") or "default",
                 "session": self.current, "started_session": self.current,
                 "conv_key": self.current or "new-" + uuid.uuid4().hex,
                 "counter": 0, "streamed": False, "stderr": [], "result": None, "stopped": False,
@@ -539,7 +633,7 @@ class Peanut:
             sub = msg.get("subtype")
             if sub == "init":
                 self._adopt_session(turn, msg.get("session_id"))
-                self.emit({"type": "model", "model": str(msg.get("model", ""))})
+                self._note_model(turn, str(msg.get("model") or ""))
             elif sub == "api_retry":
                 reason = {
                     "rate_limit": "You're near a usage limit, or Claude is busy",
@@ -600,6 +694,26 @@ class Peanut:
             turn["result"] = msg
             self._adopt_session(turn, msg.get("session_id"))
 
+    def _note_model(self, turn, used):
+        """Tell the window which model is answering, and say so if it isn't the one picked."""
+        if not used:
+            return
+        self.emit({"type": "model", "turn": turn["id"], "model": used, "label": model_name(used)})
+        requested = turn["model"]
+        if requested == "default":
+            if self.settings.get("default_is") != model_name(used):
+                self.settings["default_is"] = model_name(used)
+                self._save(self.settings_path, self.settings)
+                self.emit({"type": "settings", "settings": dict(self.settings)})
+            return
+        picked = model_info(requested)
+        if not picked.get("custom") and requested.startswith("claude-"):
+            got = known_model(used)
+            if got is not None and got["id"] != requested:
+                self.emit({"type": "notice", "level": "warn",
+                           "text": f"{got['label']} is answering instead of {picked['label']}. "
+                                   f"{picked['label']} may not be available on your plan right now."})
+
     def _finish(self, turn, code):
         result = turn.get("result") or {}
         ok = code == 0 and not result.get("is_error") and result.get("subtype", "success") == "success"
@@ -612,6 +726,9 @@ class Peanut:
             low = error.lower()
             if "/login" in low or "not logged in" in low or "authenticat" in low or "invalid api key" in low:
                 error = "Peanut isn't signed in to your Claude account. Open Setup and sign in."
+            elif "model" in low and any(w in low for w in ("not found", "not available", "invalid", "does not exist", "not supported", "restricted")):
+                error = (f"Claude Code couldn't use {model_info(turn['model'])['label']}: {short(error, 200)} "
+                         "Pick another model under the message box.")
         if turn["session"]:
             self._remember(turn["session"], turn["text"], replaced=turn["started_session"])
         with self.lock:

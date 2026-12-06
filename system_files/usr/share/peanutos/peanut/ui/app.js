@@ -26,6 +26,12 @@
     auto: "Auto mode: Peanut works on its own. Claude's safety checks block risky actions.",
   };
 
+  const EFFORTS = ["low", "medium", "high", "xhigh", "max"];
+  const EFFORT_NAMES = { low: "Low", medium: "Medium", high: "High", xhigh: "Extra high", max: "Max" };
+  const OTHER_MODEL = "__other";
+  // Same rule as the engine's CUSTOM_MODEL: no spaces, can't start with "-", may end in [1m].
+  const MODEL_NAME = /^[A-Za-z0-9][A-Za-z0-9._:@/-]{0,99}(\[1m\])?$/;
+
   const S = {
     mode: "ask",
     running: false,
@@ -34,6 +40,10 @@
     setup: null,
     turn: null,
     pollTimer: null,
+    models: [],
+    model: "default",
+    effort: "",
+    defaultIs: "",
   };
 
   const ui = {
@@ -48,6 +58,8 @@
     list: $("chat-list"),
     plan: $("plan"),
     model: $("model"),
+    effort: $("effort"),
+    modal: $("modal"),
     modes: $("modes"),
     hint: $("mode-hint"),
     appButton: $("claude-app"),
@@ -387,6 +399,166 @@
     if (tell) bridge.send({ type: "set_mode", mode });
   }
 
+  // --- Model and effort -------------------------------------------------------------------------------
+  function modelInfo(id) {
+    const known = S.models.find((m) => m.id === id);
+    if (known) return known;
+    if (id === "default") return { id, label: "Default", group: "", efforts: EFFORTS, auto: "" };
+    const low = String(id).toLowerCase();
+    return { id, label: id, group: "Your model", efforts: EFFORTS, auto: "", custom: true,
+      credits: low.includes("fable") || low.includes("[1m]") };
+  }
+
+  function option(value, text, title) {
+    const opt = el("option", null, text);
+    opt.value = value;
+    if (title) opt.title = title;
+    return opt;
+  }
+
+  function renderModels() {
+    ui.model.textContent = "";
+    const groups = new Map();
+    const list = S.models.slice();
+    if (!list.some((m) => m.id === S.model)) list.push(modelInfo(S.model));
+    for (const m of list) {
+      let parent = ui.model;
+      if (m.group) {
+        if (!groups.has(m.group)) {
+          const group = document.createElement("optgroup");
+          group.label = m.group;
+          groups.set(m.group, group);
+          ui.model.appendChild(group);
+        }
+        parent = groups.get(m.group);
+      }
+      let text = m.label;
+      if (m.id === "default") text = S.defaultIs ? `Default (${S.defaultIs})` : "Default model";
+      else if (m.credits) text += " · may use usage credits";
+      const title = m.id === "default" ? "Claude Code's pick for your plan" : m.id === "opusplan"
+        ? "Opus in Look mode, Sonnet once Peanut gets to work" : m.id;
+      parent.appendChild(option(m.id, text, title));
+    }
+    ui.model.appendChild(option(OTHER_MODEL, "Another model…", "Type the name of any Claude model"));
+    ui.model.value = S.model;
+    renderEffort();
+  }
+
+  // What Claude Code actually runs: a level the model lacks becomes the next one down.
+  function effortShown(level, efforts) {
+    if (!level || efforts.includes(level)) return level;
+    for (let i = EFFORTS.indexOf(level); i >= 0; i--) if (efforts.includes(EFFORTS[i])) return EFFORTS[i];
+    return "";
+  }
+
+  function renderEffort() {
+    const info = modelInfo(S.model);
+    ui.effort.textContent = "";
+    if (!info.efforts || !info.efforts.length) {
+      ui.effort.appendChild(option("", "No effort setting"));
+      ui.effort.disabled = true;
+      ui.effort.title = `${info.label} doesn't take an effort level.`;
+      return;
+    }
+    ui.effort.disabled = false;
+    ui.effort.title = "How much thinking Claude puts in. More effort is slower and uses more of your plan.";
+    const auto = info.auto ? ` (${EFFORT_NAMES[info.auto].toLowerCase()})` : "";
+    ui.effort.appendChild(option("", "Auto effort" + auto, "The model's own default"));
+    for (const level of EFFORTS) {
+      const opt = option(level, EFFORT_NAMES[level] + " effort");
+      opt.disabled = !info.efforts.includes(level);
+      ui.effort.appendChild(opt);
+    }
+    ui.effort.value = effortShown(S.effort, info.efforts);
+  }
+
+  function applySettings(settings) {
+    if (!settings) return;
+    if (settings.mode) setMode(settings.mode, false);
+    S.model = settings.model || "default";
+    S.effort = settings.effort || "";
+    S.defaultIs = settings.default_is || "";
+    renderModels();
+  }
+
+  function chooseModel(id) {
+    const info = modelInfo(id);
+    const pick = (confirmed) => {
+      S.model = id;
+      renderModels();
+      bridge.send({ type: "set_model", model: id, confirm_credits: confirmed });
+    };
+    if (!info.credits) { pick(false); return; }
+    openDialog({
+      title: `Use ${info.label}?`,
+      text: "Depending on your plan, this model is billed to your usage credits (paid extra) instead of your "
+        + "plan's included usage. Peanut runs Claude Code in the background, where it can't stop to ask, "
+        + "so every message to it can use credits. You can switch back any time.",
+      ok: `Use ${info.label}`,
+    }).then((yes) => { if (yes) pick(true); });
+  }
+
+  function askForModel() {
+    openDialog({
+      title: "Use another model",
+      text: "Type the name of a Claude model, like claude-opus-5-5. Claude Code's model page "
+        + "(code.claude.com/docs/en/model-config) lists them.",
+      ok: "Use this model",
+      input: true,
+      value: S.models.some((m) => m.id === S.model) ? "" : S.model,
+      check: (value) => MODEL_NAME.test(value) ? "" : "That doesn't look like a model name: no spaces, and it can't start with a dash.",
+    }).then((value) => { if (value) chooseModel(value); });
+  }
+
+  // A small in-page dialog. Resolves to true/false, or to the typed text ("" when cancelled).
+  function openDialog({ title, text, ok, input, value, check }) {
+    return new Promise((resolve) => {
+      const d = ui.modal;
+      const field = $("modal-input");
+      const okButton = $("modal-ok");
+      const cancelButton = $("modal-cancel");
+      const error = $("modal-error");
+      $("modal-title").textContent = title;
+      $("modal-text").textContent = text;
+      error.hidden = true;
+      okButton.textContent = ok || "OK";
+      field.hidden = !input;
+      field.value = value || "";
+      let done = false;
+      const finish = (result) => {
+        if (done) return;
+        done = true;
+        okButton.removeEventListener("click", onOk);
+        cancelButton.removeEventListener("click", onCancel);
+        field.removeEventListener("keydown", onKey);
+        field.removeEventListener("input", onInput);
+        d.removeEventListener("close", onClose);
+        if (d.open) d.close();
+        resolve(result);
+        ui.input.focus();
+      };
+      const onOk = () => {
+        if (!input) { finish(true); return; }
+        const typed = field.value.trim();
+        const problem = check ? check(typed) : "";
+        if (!typed) { field.focus(); return; }
+        if (problem) { error.textContent = problem; error.hidden = false; field.focus(); return; }
+        finish(typed);
+      };
+      const onCancel = () => finish(input ? "" : false);
+      const onClose = () => finish(input ? "" : false);
+      const onKey = (e) => { if (e.key === "Enter") { e.preventDefault(); onOk(); } };
+      const onInput = () => { error.hidden = true; };
+      okButton.addEventListener("click", onOk);
+      cancelButton.addEventListener("click", onCancel);
+      field.addEventListener("keydown", onKey);
+      field.addEventListener("input", onInput);
+      d.addEventListener("close", onClose);
+      if (typeof d.showModal === "function") d.showModal(); else d.setAttribute("open", "");
+      (input ? field : cancelButton).focus();
+    });
+  }
+
   function updateComposer() {
     const ok = ready();
     ui.input.disabled = !ok;
@@ -421,8 +593,8 @@
     switch (ev.type) {
       case "state":
         applySetup(ev.setup);
-        setMode(ev.settings && ev.settings.mode, false);
-        ui.model.value = (ev.settings && ev.settings.model) || "";
+        if (Array.isArray(ev.models)) S.models = ev.models;
+        applySettings(ev.settings);
         S.conversations = ev.conversations || [];
         if (!S.running) S.current = ev.current || null;
         renderList();
@@ -445,6 +617,7 @@
       case "notice": notice(ev.level, ev.text); break;
       case "turn_end": endTurn(ev); break;
       case "mode": setMode(ev.mode, false); break;
+      case "settings": applySettings(ev.settings); break;
       case "model": break;
       default: break;
     }
@@ -464,12 +637,22 @@
   ui.send.addEventListener("click", () => sendText(ui.input.value));
   ui.stop.addEventListener("click", () => bridge.send({ type: "stop" }));
   document.addEventListener("keydown", (e) => {
+    if (ui.modal.open) return;
     if (e.key === "Escape" && S.running) bridge.send({ type: "stop" });
     if (e.key.toLowerCase() === "n" && e.ctrlKey && !S.running) { e.preventDefault(); bridge.send({ type: "new_chat" }); }
   });
   $("new-chat").addEventListener("click", () => { if (!S.running) bridge.send({ type: "new_chat" }); });
   for (const b of ui.modes.querySelectorAll("button")) b.addEventListener("click", () => setMode(b.dataset.mode, true));
-  ui.model.addEventListener("change", () => bridge.send({ type: "set_model", model: ui.model.value }));
+  ui.model.addEventListener("change", () => {
+    const picked = ui.model.value;
+    ui.model.value = S.model; // stays on the old model until the new one is confirmed
+    if (picked === OTHER_MODEL) askForModel();
+    else if (picked !== S.model) chooseModel(picked);
+  });
+  ui.effort.addEventListener("change", () => {
+    S.effort = ui.effort.value;
+    bridge.send({ type: "set_effort", effort: S.effort });
+  });
   for (const b of $("suggestions").querySelectorAll("button")) b.addEventListener("click", () => sendText(b.textContent));
   for (const b of document.querySelectorAll("[data-setup]")) {
     b.addEventListener("click", () => bridge.send({ type: "setup", action: b.dataset.setup }));
@@ -486,6 +669,7 @@
   });
 
   setMode("ask", false);
+  renderModels();
   updateComposer();
   bridge.send({ type: "hello" });
 })();

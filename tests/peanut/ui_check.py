@@ -82,6 +82,47 @@ def main():
         assert "Auto mode" in page.inner_text("#mode-hint")
         page.screenshot(path=os.path.join(out_dir, "5-auto.png"), clip={"x": 248, "y": 0, "width": 812, "height": 60})
 
+        # Model and effort pickers
+        settled = lambda e: e["type"] == "settings"  # noqa: E731
+        assert page.input_value("#model") == "default" and "Opus 5.5" in page.inner_text("#model option[value='default']")
+        page.select_option("#model", "claude-opus-4-6")
+        pump(3, until=settled)
+        assert page.input_value("#model") == "claude-opus-4-6"
+        assert page.locator("#effort option[value='xhigh']").is_disabled()
+        page.select_option("#effort", "max")
+        pump(3, until=settled)
+        assert engine.settings["effort"] == "max" and engine.settings["model"] == "claude-opus-4-6"
+        page.select_option("#model", "claude-haiku-4-5")
+        pump(3, until=settled)
+        assert page.locator("#effort").is_disabled()
+        page.select_option("#model", "claude-opus-4-7")
+        pump(3, until=settled)
+        assert page.input_value("#effort") == "max", "effort comes back for a model that takes it"
+        composer = page.locator(".composer").bounding_box()
+        page.screenshot(path=os.path.join(out_dir, "6-pickers.png"), clip=composer)
+
+        page.select_option("#model", "claude-fable-5-2")
+        page.wait_for_timeout(200)
+        assert page.is_visible("#modal") and "usage credits" in page.inner_text("#modal-text")
+        page.screenshot(path=os.path.join(out_dir, "7-credits.png"))
+        page.click("#modal-cancel")
+        pump(0.5)
+        assert page.input_value("#model") == "claude-opus-4-7" and engine.settings["model"] == "claude-opus-4-7"
+        page.select_option("#model", "claude-fable-5-2")
+        page.click("#modal-ok")
+        pump(3, until=settled)
+        assert engine.settings["model"] == "claude-fable-5-2" and "usage credits" in page.inner_text("#model option:checked")
+
+        page.select_option("#model", "__other")
+        page.fill("#modal-input", "my model")
+        page.click("#modal-ok")
+        assert page.is_visible("#modal-error") and "doesn't look like" in page.inner_text("#modal-error")
+        page.fill("#modal-input", "claude-opus-6")
+        page.screenshot(path=os.path.join(out_dir, "8-other-model.png"))
+        page.press("#modal-input", "Enter")
+        pump(3, until=settled)
+        assert engine.settings["model"] == "claude-opus-6" and page.input_value("#model") == "claude-opus-6"
+
         browser.close()
     engine.shutdown()
     if errors:

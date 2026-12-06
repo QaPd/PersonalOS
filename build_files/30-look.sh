@@ -55,7 +55,21 @@ printf '[Icon Theme]\nInherits=%s\n' "${CURSORS}" >/usr/share/icons/default/inde
 kwriteconfig6 --file /etc/xdg/kscreenlockerrc --group Greeter --key WallpaperPlugin org.kde.image
 kwriteconfig6 --file /etc/xdg/kscreenlockerrc --group Greeter --group Wallpaper --group org.kde.image \
     --group General --key Image "file://${WALLPAPER_NIGHT}"
-# Plasma Login Manager reads system_files/etc/plasmalogin.conf.d/peanutos.conf.
+# Plasma Login Manager stacks its settings files so that /etc/plasmalogin.conf.d is read first and
+# Bazzite's /usr/lib/plasmalogin/defaults.conf (with the Bazzite wallpaper) wins over it. So the
+# PeanutOS wallpaper goes into defaults.conf itself, and into
+# system_files/usr/lib/plasmalogin/plasmalogin.conf.d/zz-peanutos.conf, which is read last.
+# Only /etc/plasmalogin.conf, where System Settings saves your own choice, comes before both.
+PLM_DEFAULTS=/usr/lib/plasmalogin/defaults.conf
+if [[ -d /usr/lib/plasmalogin ]]; then
+    kwriteconfig6 --file "${PLM_DEFAULTS}" --group Greeter --key WallpaperPluginId org.kde.image
+    for key in Image PreviewImage; do
+        kwriteconfig6 --file "${PLM_DEFAULTS}" --group Greeter --group Wallpaper --group org.kde.image \
+            --group General --key "${key}" "file://${WALLPAPER_NIGHT}"
+    done
+    grep -q "${WALLPAPER_NIGHT}" "${PLM_DEFAULTS}"
+    echo "Login screen settings:" && cat "${PLM_DEFAULTS}" /usr/lib/plasmalogin/plasmalogin.conf.d/*.conf
+fi
 # If the image uses SDDM instead, set its background too.
 if [[ -d /usr/share/sddm/themes/breeze ]]; then
     printf '[General]\nbackground=%s\n' "${WALLPAPER_NIGHT}" >/usr/share/sddm/themes/breeze/theme.conf.user

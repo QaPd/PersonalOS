@@ -76,7 +76,13 @@ def main():
     prompt = json.loads(line)["message"]["content"][0]["text"] if line.strip() else ""
     session = arg("--resume") or str(uuid.uuid4())
     mode = arg("--permission-mode", "default")
-    out({"type": "system", "subtype": "init", "session_id": session, "model": "claude-opus-fake", "permissionMode": mode, "tools": ["Bash"], "mcp_servers": [{"name": "peanutos", "status": "connected"}]})
+    with open(os.path.expanduser("~/fake-claude-args.json"), "w") as f:
+        json.dump(sys.argv[1:], f)  # so tests can check the flags Peanut passed
+    requested = arg("--model", "default")
+    model = requested if requested.startswith("claude-") else "claude-opus-5-5"
+    if "fallback" in prompt:
+        model = "claude-opus-5-5"  # as if the picked model weren't available
+    out({"type": "system", "subtype": "init", "session_id": session, "model": model, "permissionMode": mode, "tools": ["Bash"], "mcp_servers": [{"name": "peanutos", "status": "connected"}]})
 
     project = os.path.join(os.path.expanduser("~/.claude/projects"), "-fake-peanut-workspace")
     os.makedirs(project, exist_ok=True)
@@ -86,6 +92,16 @@ def main():
     if "fail" in prompt:
         out({"type": "result", "subtype": "success", "is_error": True, "result": "Invalid API key · Please run /login", "session_id": session})
         return 1
+
+    if "quick" in prompt:
+        out({"type": "stream_event", "event": {"type": "message_start", "message": {}}, "parent_tool_use_id": None})
+        stream_text("Done.")
+        done = {"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": "Done."}]}, "parent_tool_use_id": None, "session_id": session}
+        out(done)
+        transcript.write(json.dumps(done) + "\n")
+        transcript.close()
+        out({"type": "result", "subtype": "success", "is_error": False, "result": "Done.", "session_id": session})
+        return 0
 
     first = "Sure! Let me **check** your home folder."
     out({"type": "stream_event", "event": {"type": "message_start", "message": {}}, "parent_tool_use_id": None})

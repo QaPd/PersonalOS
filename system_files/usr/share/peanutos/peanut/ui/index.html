@@ -22,15 +22,6 @@
     <nav class="chat-list" id="chat-list" aria-label="Recent chats"></nav>
     <div class="account" id="account">
       <div class="plan" id="plan"></div>
-      <label class="model">
-        <span>Model</span>
-        <select id="model">
-          <option value="">Default</option>
-          <option value="opus">Opus</option>
-          <option value="sonnet">Sonnet</option>
-          <option value="haiku">Haiku</option>
-        </select>
-      </label>
       <button class="link-button" id="claude-app" type="button">Open the Claude app</button>
     </div>
   </aside>
@@ -94,17 +85,34 @@
     <footer class="composer">
       <div class="composer-box" id="composer-box">
         <textarea id="input" rows="1" placeholder="Ask Peanut anything" aria-label="Message"></textarea>
-        <button class="send" id="send" type="button" aria-label="Send">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M6 11l6-6 6 6"/></svg>
-        </button>
-        <button class="stop" id="stop" type="button" aria-label="Stop" hidden>
-          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="2"/></svg>
-        </button>
+        <div class="composer-bar">
+          <div class="pickers">
+            <select class="picker" id="model" aria-label="Model" title="Which Claude model answers. Takes effect from your next message."></select>
+            <select class="picker" id="effort" aria-label="Effort" title="How much thinking Claude puts in. More effort is slower and uses more of your plan."></select>
+          </div>
+          <button class="send" id="send" type="button" aria-label="Send">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M6 11l6-6 6 6"/></svg>
+          </button>
+          <button class="stop" id="stop" type="button" aria-label="Stop" hidden>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="2"/></svg>
+          </button>
+        </div>
       </div>
       <div class="hint-row"><span id="mode-hint"></span></div>
     </footer>
   </main>
 </div>
+
+<dialog class="modal" id="modal" aria-labelledby="modal-title" aria-describedby="modal-text">
+  <h2 id="modal-title"></h2>
+  <p id="modal-text"></p>
+  <input id="modal-input" type="text" spellcheck="false" autocomplete="off" aria-labelledby="modal-title" hidden>
+  <p class="modal-error" id="modal-error" role="alert" hidden></p>
+  <div class="actions">
+    <button type="button" class="primary" id="modal-ok">OK</button>
+    <button type="button" class="ghost" id="modal-cancel">Cancel</button>
+  </div>
+</dialog>
 <script src="vendor/marked.min.js"></script>
 <script src="vendor/purify.min.js"></script>
 <script src="app.js"></script>
