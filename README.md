@@ -1,0 +1,89 @@
+# PeanutOS
+
+<img src="system_files/usr/share/pixmaps/peanutos-logo.png" alt="PeanutOS logo" width="120" align="right">
+
+PeanutOS is a personal Linux desktop built on [Bazzite](https://bazzite.gg) (Fedora Atomic with KDE Plasma).
+GitHub rebuilds it every day, so it keeps getting Bazzite's updates, and any update can be undone from the boot menu.
+
+## Versions
+
+| Image | For |
+|---|---|
+| `ghcr.io/qapd/peanutos-nvidia:stable` | PCs with NVIDIA RTX graphics cards (uses NVIDIA's open driver, required for RTX 50 series) |
+| `ghcr.io/qapd/peanutos:stable` | AMD/Intel PCs and virtual machines |
+
+## What's in it so far
+
+- PeanutOS name and peanut logo: About this System, start button, boot screen
+- Papirus icons
+- Everything Bazzite already includes: Steam, graphics drivers, media codecs, automatic updates
+
+## Try it in a virtual machine (Windows Hyper-V)
+
+1. Download the Bazzite installer from [bazzite.gg](https://bazzite.gg): desktop, KDE Plasma, AMD/Intel graphics.
+2. In Hyper-V Manager, create a **Generation 2** VM: 8 GB RAM, 100 GB disk, the Default Switch for network.
+   In the VM's settings, give it 6 processors, and under Security either turn Secure Boot off or set the template to *Microsoft UEFI Certificate Authority*.
+3. Install Bazzite, create your account and log in once.
+4. Open Konsole and switch to PeanutOS, then restart:
+
+   ```bash
+   sudo bootc switch ghcr.io/qapd/peanutos:stable
+   systemctl reboot
+   ```
+
+The VM can't use your graphics card, so it'll feel slower than the real thing. That's expected.
+
+## Updates and undoing them
+
+- Updates download in the background and apply the next time you restart.
+- If an update breaks something, restart and pick the previous entry in the boot menu, or run `sudo bootc rollback`.
+- Don't use Bazzite's rollback helper (`brh`): it switches you back to plain Bazzite.
+
+## Signing (one-time setup)
+
+Signing proves an update really came from this repository. Until it's set up, the builds still work but skip signing.
+
+1. Download `cosign-windows-amd64.exe` from the [cosign releases page](https://github.com/sigstore/cosign/releases).
+2. In PowerShell, in the folder you downloaded it to, run:
+
+   ```powershell
+   .\cosign-windows-amd64.exe generate-key-pair
+   ```
+
+   Press Enter twice when it asks for a password, so the password stays empty. This makes `cosign.key` (private) and `cosign.pub` (public).
+3. On GitHub, open this repository's **Settings → Secrets and variables → Actions → New repository secret**.
+   Name it `SIGNING_SECRET` and paste in the whole contents of `cosign.key`.
+4. Add `cosign.pub` to the root of this repository.
+
+Keep `cosign.key` somewhere safe, and never commit it.
+
+## What's where
+
+| Path | What it is |
+|---|---|
+| `build_files/` | The build steps, run in order: packages, branding, KDE defaults, boot image |
+| `system_files/` | Files copied straight into PeanutOS (logos, settings) |
+| `branding/` | Logo source drawings, plus `make_logo_assets.py`, which turns them into every icon size |
+| `.github/workflows/build.yml` | The daily build of both versions |
+| `.github/workflows/build-disk.yml` | Optional: builds a PeanutOS installer ISO when you run it by hand |
+
+To regenerate the icons after changing the logo:
+
+```bash
+python3 branding/make_logo_assets.py branding/peanutos-logo-color-source.png branding/peanutos-logo-mono-source.png . /tmp/peanut-preview
+```
+
+(Needs Python with Pillow, NumPy and OpenCV, plus `rsvg-convert`.)
+
+## Plan
+
+1. Base and branding (done)
+2. Apps: Discord, Spotify, Blender, Godot, LMMS, Prism Launcher, an IDE, plus Roblox Studio and the Roblox player
+3. An original Windows-style look: theme, taskbar, wallpapers, sounds, login screen
+4. The PeanutOS assistant, powered by Claude
+5. Trial on the real PC, then replace Windows
+
+## Credits
+
+Built from Universal Blue's [image-template](https://github.com/ublue-os/image-template) (Apache-2.0) on top of [Bazzite](https://github.com/ublue-os/bazzite).
+Icons by the [Papirus](https://github.com/PapirusDevelopmentTeam/papirus-icon-theme) project (GPL-3.0), installed from Fedora's packages.

@@ -1,0 +1,5 @@
+[General]
+LogoPath=/usr/share/pixmaps/peanutos-logo.png
+Name=PeanutOS
+Website=https://github.com/QaPd/PersonalOS
+Variant=Built on Bazzite
