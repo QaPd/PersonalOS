@@ -1,17 +1,28 @@
 #!/usr/bin/bash
 #
-# Apply the PeanutOS look to an account, once per look version.
-# Runs at login (see /etc/xdg/autostart/peanutos-apply-look.desktop).
+# Bring an account up to date with the PeanutOS look. Runs at login
+# (see /etc/xdg/autostart/peanutos-apply-look.desktop) and does nothing once the account is current.
 #
-# New accounts already start with the look, so /etc/skel gives them the stamp file below.
-# Bump LOOK_VERSION (and rename the stamp in system_files/etc/skel) when the look changes enough
-# that existing accounts should get it again.
+#   LOOK_VERSION    colors, icons, font, cursor, splash...: bump it to re-apply them to every account
+#   LAYOUT_VERSION  the taskbar: bump it to rebuild every account's taskbar
+#
+# New accounts already start with the current look, so /etc/skel gives them both stamps.
+# When you bump a version, rename the matching stamp in system_files/etc/skel/.local/state/peanutos/.
 
-LOOK_VERSION=1
+LOOK_VERSION=2
+LAYOUT_VERSION=1
 LOOK_PACKAGE=org.peanutos.shell.desktop
-STAMP="${XDG_STATE_HOME:-$HOME/.local/state}/peanutos/look-v${LOOK_VERSION}"
 
-[[ -f "${STAMP}" ]] && exit 0
+STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/peanutos"
+LOOK_STAMP="${STATE_DIR}/look-v${LOOK_VERSION}"
+LAYOUT_STAMP="${STATE_DIR}/layout-v${LAYOUT_VERSION}"
+
+# The first PeanutOS look (look-v1) also rebuilt the taskbar.
+if [[ -f "${STATE_DIR}/look-v1" && ! -f "${STATE_DIR}/layout-v1" ]]; then
+    touch "${STATE_DIR}/layout-v1"
+fi
+
+[[ -f "${LOOK_STAMP}" && -f "${LAYOUT_STAMP}" ]] && exit 0
 [[ "${XDG_CURRENT_DESKTOP:-}" == *KDE* ]] || exit 0
 
 shell_is_up() {
@@ -27,8 +38,11 @@ done
 shell_is_up || exit 0
 sleep 5
 
-# Colors, icons, fonts, splash, wallpaper and the taskbar layout.
-if ! plasma-apply-lookandfeel --apply "${LOOK_PACKAGE}" --resetLayout; then
+ARGS=(--apply "${LOOK_PACKAGE}")
+[[ -f "${LAYOUT_STAMP}" ]] || ARGS+=(--resetLayout)
+
+# Colors, icons, fonts, cursor, splash, wallpaper (and the taskbar when it's due).
+if ! plasma-apply-lookandfeel "${ARGS[@]}"; then
     echo "PeanutOS: could not apply ${LOOK_PACKAGE}" >&2
     exit 0
 fi
@@ -36,5 +50,5 @@ fi
 # Bazzite's welcome app isn't part of PeanutOS.
 rm -f "${HOME}/.config/autostart/bazzite-portal.desktop"
 
-mkdir -p "$(dirname "${STAMP}")"
-touch "${STAMP}"
+mkdir -p "${STATE_DIR}"
+touch "${LOOK_STAMP}" "${LAYOUT_STAMP}"

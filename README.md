@@ -18,8 +18,11 @@ GitHub rebuilds it every day, so it keeps getting Bazzite's updates, and any upd
 
 - **PeanutOS Shell**, its own look: cream and peanut-orange colors, a floating taskbar in the middle of the screen,
   peanut wallpaper, the DM Sans font and Papirus icons
-- PeanutOS splash screen, login screen, lock screen and boot screen
-- PeanutOS name and peanut logo: About this System, start button, the terminal's `fastfetch` and welcome text
+- PeanutOS cursors: the Bibata Modern set, recolored peanut
+- A dark-roast night side: the boot screen, login screen and lock screen
+- PeanutOS log-out popup (shut down, restart, sleep, log out) and splash screen
+- Terminal (Konsole) in PeanutOS colors, with the peanut in `fastfetch` and PeanutOS welcome text
+- PeanutOS name and peanut logo: About this System, start button
 - Everything Bazzite already includes: Steam, graphics drivers, media codecs, automatic updates
 
 ## Try it in a virtual machine (Windows Hyper-V)
@@ -39,8 +42,9 @@ The VM can't use your graphics card, so it'll feel slower than the real thing. T
 
 ## The look
 
-New accounts start with PeanutOS Shell. An account that already exists gets it once, the next time you log in after updating:
-the taskbar is rebuilt and the colors, icons, font and wallpaper switch over.
+New accounts start with PeanutOS Shell. An account that already exists catches up the next time you log in after an update:
+the colors, icons, font, cursor and wallpaper switch over, and the taskbar is rebuilt the first time.
+(`/usr/libexec/peanutos-apply-look` does this; it runs once per look version.)
 
 To put it back later, open **System Settings → Colors & Themes → Global Theme**, pick **PeanutOS Shell** and apply it with the desktop layout included.
 Or run:
@@ -81,6 +85,10 @@ Keep `cosign.key` somewhere safe, and never commit it.
 | `system_files/` | Files copied straight into PeanutOS (logos, theme, settings) |
 | `system_files/usr/share/plasma/look-and-feel/org.peanutos.shell.desktop/` | The PeanutOS Shell look: defaults, taskbar layout, splash screen |
 | `system_files/usr/share/color-schemes/PeanutShell.colors` | The PeanutOS Shell colors |
+| `system_files/usr/share/icons/PeanutOS-Cursors/` | The cursors (built by `branding/make_cursors.py`) |
+| `system_files/usr/share/peanutos/logout/` | The log-out popup (installed over KDE's by `build_files/30-look.sh`) |
+| `system_files/usr/share/plymouth/themes/peanutos/` | The boot screen |
+| `system_files/usr/share/konsole/` | Terminal colors and profile |
 | `branding/` | Logo source drawings, plus the scripts that turn them into icons (`make_logo_assets.py`) and the wallpaper, previews and terminal logo (`make_shell_assets.py`) |
 | `.github/workflows/build.yml` | The daily build of both versions |
 | `.github/workflows/build-disk.yml` | Optional: builds a PeanutOS installer ISO when you run it by hand |
@@ -91,10 +99,17 @@ To regenerate the icons after changing the logo:
 python3 branding/make_logo_assets.py branding/peanutos-logo-color-source.png branding/peanutos-logo-mono-source.png . /tmp/peanut-preview
 ```
 
-And the wallpaper, theme previews and terminal logo:
+And the wallpapers, theme previews, boot screen images and terminal logo:
 
 ```bash
 python3 branding/make_shell_assets.py .
+```
+
+And the cursors, from a copy of [Bibata](https://github.com/ful1e5/Bibata_Cursor):
+
+```bash
+git clone --depth 1 https://github.com/ful1e5/Bibata_Cursor /tmp/bibata
+python3 branding/make_cursors.py /tmp/bibata system_files/usr/share/icons/PeanutOS-Cursors /tmp/cursor-preview.png
 ```
 
 (Needs Python with Pillow, NumPy and OpenCV, plus `rsvg-convert` for the icons.)
@@ -103,7 +118,7 @@ python3 branding/make_shell_assets.py .
 
 1. Base and branding (done)
 2. Apps: Discord, Spotify, Blender, Godot, LMMS, Prism Launcher, an IDE, plus Roblox Studio and the Roblox player
-3. An original look: theme, taskbar, wallpaper, login and lock screens (first version done), then sounds
+3. An original look: theme, taskbar, wallpaper, cursors, boot, login, lock and log-out screens (done), then sounds
 4. The PeanutOS assistant, powered by Claude
 5. Trial on the real PC, then replace Windows
 
@@ -112,4 +127,5 @@ python3 branding/make_shell_assets.py .
 Built from Universal Blue's [image-template](https://github.com/ublue-os/image-template) (Apache-2.0) on top of [Bazzite](https://github.com/ublue-os/bazzite).
 Icons by the [Papirus](https://github.com/PapirusDevelopmentTeam/papirus-icon-theme) project (GPL-3.0), installed from Fedora's packages.
 [DM Sans](https://github.com/googlefonts/dm-fonts) font by the DM Sans Project Authors (SIL Open Font License 1.1).
-The splash screen and color scheme follow the structure of KDE's Breeze versions.
+Cursors drawn by Abdulkaiz Khatri for [Bibata](https://github.com/ful1e5/Bibata_Cursor) (GPL-3.0), recolored for PeanutOS.
+The splash screen, color scheme and log-out popup are built on KDE Plasma's Breeze versions (GPL-2.0-or-later).

@@ -21,7 +21,7 @@ name=default
 Image=PeanutShell
 
 [kcminputrc][Mouse]
-cursorTheme=breeze_cursors
+cursorTheme=PeanutOS-Cursors
 
 [kwinrc][org.kde.kdecoration2]
 library=org.kde.breeze

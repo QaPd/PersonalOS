@@ -5,19 +5,26 @@ Usage: make_shell_assets.py <repo_root>
 
 Writes into <repo_root>/system_files:
   usr/share/wallpapers/PeanutShell/contents/images/3840x2160.jpg   wallpaper
+  usr/share/wallpapers/PeanutShell/contents/images_dark/3840x2160.jpg  night version (login and lock screens)
   usr/share/wallpapers/PeanutShell/contents/screenshot.png          wallpaper thumbnail
   usr/share/plasma/look-and-feel/org.peanutos.shell.desktop/contents/previews/*
   usr/share/plasma/look-and-feel/org.peanutos.shell.desktop/contents/splash/images/peanutos-logo.png
   usr/share/ublue-os/bazzite/logo.txt                               terminal (fastfetch) logo
+  usr/share/plymouth/themes/peanutos/{watermark,throbber-*}.png     boot screen
 """
 import os
 import sys
 
+import math
+
 import cv2
 import numpy as np
-from PIL import Image, ImageDraw, ImageFilter
+from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
 CREAM = (244, 236, 224)
+ROAST_TOP = (54, 38, 26)      # night wallpaper gradient, top left
+ROAST_BOTTOM = (27, 18, 11)   # bottom right
+TAN = (222, 160, 90)
 PANEL = (255, 252, 247)
 BORDER = (229, 216, 198)
 
@@ -32,18 +39,69 @@ def faded(img, opacity):
     return out
 
 
-def wallpaper(logo, w, h):
-    """Cream background with two big, faint peanuts (matches the Shell mockup)."""
+def night_background(w, h):
+    """Dark roast, lighter at the top left."""
+    y, x = np.mgrid[0:h, 0:w].astype(np.float32)
+    t = np.clip((x / w) * 0.45 + (y / h) * 0.55, 0, 1)[..., None]
+    top, bottom = np.array(ROAST_TOP, np.float32), np.array(ROAST_BOTTOM, np.float32)
+    rgb = (top * (1 - t) + bottom * t).round().astype(np.uint8)
+    return Image.fromarray(np.dstack([rgb, np.full((h, w), 255, np.uint8)]), "RGBA")
+
+
+def wallpaper(logo, w, h, night=False):
+    """Two big, faint peanuts (matches the Shell mockup): on cream, or on dark roast for night."""
     s = w / 1440.0
-    bg = Image.new("RGBA", (w, h), CREAM + (255,))
+    bg = night_background(w, h) if night else Image.new("RGBA", (w, h), CREAM + (255,))
     for size, cx, cy, angle, opacity in [
-        (760, 220, 260, -24, 0.13),   # top left
-        (560, 1100, 790, 30, 0.09),   # bottom right
+        (760, 220, 260, -24, 0.10 if night else 0.13),   # top left
+        (560, 1100, 790, 30, 0.07 if night else 0.09),   # bottom right
     ]:
         px = int(size * s)
         nut = faded(resize_rgba(logo, (px, px)), opacity).rotate(angle, resample=Image.BICUBIC, expand=True)
         bg.alpha_composite(nut, (int(cx * s - nut.width / 2), int(cy * s - nut.height / 2)))
     return bg.convert("RGB")
+
+
+def dm_sans(size, weight):
+    font = ImageFont.truetype(os.path.join(REPO, "system_files/usr/share/fonts/dm-sans/DMSans-VariableFont.ttf"), size)
+    values = []
+    for a in font.get_variation_axes():
+        name = a["name"].lower() if isinstance(a["name"], str) else a["name"].decode().lower()
+        values.append(weight if "weight" in name else max(a["minimum"], min(a["maximum"], size * 0.75)))
+    font.set_variation_by_axes(values)
+    return font
+
+
+def boot_watermark(logo):
+    """Peanut with "PeanutOS" under it, for the boot screen (dark background)."""
+    nut = resize_rgba(logo, (176, 176))
+    font = dm_sans(40, 600)
+    text = "PeanutOS"
+    tw = int(font.getlength(text))
+    w, h = max(nut.width, tw) + 8, nut.height + 64
+    img = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    img.alpha_composite(nut, ((w - nut.width) // 2, 0))
+    ImageDraw.Draw(img).text((w // 2, nut.height + 12), text, font=font, fill=CREAM + (255,), anchor="mt")
+    return img
+
+
+def boot_dots(frames=36, size=14, gap=12):
+    """Three dots pulsing one after another, like the PeanutOS splash screen (1.2 s loop)."""
+    w, h = 3 * size + 2 * gap + 4, size + 4
+    out = []
+    for f in range(frames):
+        t = f / frames * 1200.0
+        img = Image.new("RGBA", (w * 4, h * 4), (0, 0, 0, 0))
+        d = ImageDraw.Draw(img)
+        for i in range(3):
+            local = (t - i * 200.0) % 1200.0
+            level = 0.0 if local >= 800 else (local / 400.0 if local < 400 else (800 - local) / 400.0)
+            level = 0.5 - 0.5 * math.cos(math.pi * level)  # ease in and out
+            alpha = int(255 * (0.3 + 0.7 * level))
+            x0 = (2 + i * (size + gap)) * 4
+            d.ellipse((x0, 8, x0 + size * 4, 8 + size * 4), fill=TAN + (alpha,))
+        out.append(img.resize((w, h), Image.LANCZOS))
+    return out
 
 
 def rounded(draw, box, r, fill, outline=None):
@@ -105,7 +163,8 @@ def ascii_logo(mono_path, cols=22):
 
 
 def main():
-    repo = sys.argv[1]
+    global REPO
+    repo = REPO = sys.argv[1]
     sf = os.path.join(repo, "system_files")
     logo = Image.open(os.path.join(repo, "branding/peanutos-logo-color-source.png")).convert("RGBA")
     bb = logo.getchannel("A").point(lambda v: 255 if v > 8 else 0).getbbox()
@@ -119,6 +178,15 @@ def main():
     wall = wallpaper(sq, 3840, 2160)
     wall.save(os.path.join(wp_dir, "images/3840x2160.jpg"), quality=92, optimize=True)
     wall.resize((400, 225), Image.LANCZOS).save(os.path.join(wp_dir, "screenshot.png"))
+    os.makedirs(os.path.join(wp_dir, "images_dark"), exist_ok=True)
+    night = wallpaper(sq, 3840, 2160, night=True)
+    night.save(os.path.join(wp_dir, "images_dark/3840x2160.jpg"), quality=92, optimize=True)
+
+    boot = os.path.join(sf, "usr/share/plymouth/themes/peanutos")
+    os.makedirs(boot, exist_ok=True)
+    boot_watermark(sq).save(os.path.join(boot, "watermark.png"))
+    for i, frame in enumerate(boot_dots(), start=1):
+        frame.save(os.path.join(boot, f"throbber-{i:04d}.png"))
 
     lnf = os.path.join(sf, "usr/share/plasma/look-and-feel/org.peanutos.shell.desktop/contents")
     os.makedirs(os.path.join(lnf, "previews"), exist_ok=True)

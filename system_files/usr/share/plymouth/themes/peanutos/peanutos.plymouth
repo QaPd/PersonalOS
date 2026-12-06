@@ -1,0 +1,57 @@
+[Plymouth Theme]
+Name=PeanutOS
+Description=PeanutOS boot screen: the peanut on dark roast, with three pulsing dots
+ModuleName=two-step
+
+[two-step]
+ImageDir=/usr/share/plymouth/themes/peanutos
+WatermarkHorizontalAlignment=.5
+WatermarkVerticalAlignment=.42
+HorizontalAlignment=.5
+VerticalAlignment=.70
+DialogHorizontalAlignment=.5
+DialogVerticalAlignment=.72
+TitleHorizontalAlignment=.5
+TitleVerticalAlignment=.62
+KeyboardIndicatorHorizontalAlignment=.5
+KeyboardIndicatorVerticalAlignment=.80
+Transition=none
+TransitionDuration=0.0
+BackgroundStartColor=0x2a1d12
+BackgroundEndColor=0x1b120b
+ProgressBarBackgroundColor=0x4a3826
+ProgressBarForegroundColor=0xdea05a
+MessageBelowAnimation=true
+
+[boot-up]
+UseEndAnimation=false
+UseFirmwareBackground=false
+
+[shutdown]
+UseEndAnimation=false
+UseFirmwareBackground=false
+
+[reboot]
+UseEndAnimation=false
+UseFirmwareBackground=false
+
+[updates]
+SuppressMessages=true
+ProgressBarShowPercentComplete=true
+UseProgressBar=true
+Title=Installing updates
+SubTitle=Keep your PC on
+
+[system-upgrade]
+SuppressMessages=true
+ProgressBarShowPercentComplete=true
+UseProgressBar=true
+Title=Upgrading PeanutOS
+SubTitle=Keep your PC on
+
+[firmware-upgrade]
+SuppressMessages=true
+ProgressBarShowPercentComplete=true
+UseProgressBar=true
+Title=Updating firmware
+SubTitle=Keep your PC on
