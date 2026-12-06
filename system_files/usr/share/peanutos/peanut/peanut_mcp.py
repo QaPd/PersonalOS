@@ -7,6 +7,7 @@ Tools
   peanutos_status  PeanutOS version, pending update, memory and disk space
   peanutos_update  check for a newer PeanutOS, or download it (asks for your password)
   open_app         open an app, a file or a web page
+  show             show a file in Peanut's window: pictures in the chat, pages and documents beside it
 
 Speaks MCP (newline-delimited JSON-RPC 2.0) on stdin/stdout. Standard library only, plus GdkPixbuf
 to shrink screenshots.
@@ -366,6 +367,21 @@ def tool_open_app(args):
     return [text(f"Opened {name} ({os.path.basename(desktop_file)})")], False
 
 
+# --- show ----------------------------------------------------------------------------------------
+
+def tool_show(args):
+    path = os.path.expanduser(str(args.get("path") or "").strip())
+    if not path:
+        return [text("Say which file to show, by its full path.")], True
+    path = os.path.abspath(path)
+    if not os.path.isfile(path):
+        return [text(f"There's no file at {path}.")], True
+    answer = ask_peanut({"type": "show", "path": path, "title": str(args.get("title") or "")})
+    if answer.get("text"):
+        return [text(answer["text"])], False
+    return [text(answer.get("message") or "Peanut's window isn't open, so nothing was shown.")], True
+
+
 # --- MCP plumbing ----------------------------------------------------------------------------
 
 TOOLS = {
@@ -405,6 +421,24 @@ TOOLS = {
             "type": "object",
             "properties": {"action": {"type": "string", "enum": ["check", "install"]}},
             "required": ["action"],
+        },
+    },
+    "show": {
+        "handler": tool_show,
+        "description": (
+            "Show a file to the person in Peanut's window. Pictures (PNG, JPEG, GIF, WebP) appear in the chat. "
+            "Web pages (.html), SVG drawings, Markdown and text files open in a preview panel next to the chat, "
+            "where an HTML page runs like a small app (it may load scripts from cdnjs.cloudflare.com or "
+            "cdn.jsdelivr.net). Use it after you make something they should see: a chart, a page, a little app, "
+            "a document. PDFs and other files open in their own app instead."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "path": {"type": "string", "description": "Full path of the file"},
+                "title": {"type": "string", "description": "Short title for the preview (default: the file name)"},
+            },
+            "required": ["path"],
         },
     },
     "open_app": {

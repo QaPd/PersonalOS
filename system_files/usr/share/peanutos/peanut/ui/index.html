@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' file:; style-src 'self' file: 'unsafe-inline'; img-src 'self' file: data:; font-src 'self' file:; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' file:; style-src 'self' file: 'unsafe-inline'; img-src 'self' file: data:; font-src 'self' file:; frame-src file:; base-uri 'none'; form-action 'none'">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Peanut</title>
 <link rel="stylesheet" href="app.css">
@@ -29,6 +29,10 @@
   <main class="main">
     <header class="topbar">
       <div class="chat-title" id="chat-title">New chat</div>
+      <button class="top-button" id="remote" type="button" title="Continue this chat from the Claude app on your phone, or at claude.ai/code in any browser (where you can also share it with a link)">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="2.5" width="10" height="19" rx="2.5"/><path d="M11 18.5h2"/></svg>
+        <span>On your phone</span>
+      </button>
       <div class="modes" id="modes" role="radiogroup" aria-label="What Peanut may do">
         <button type="button" role="radio" data-mode="look" title="Peanut looks and explains, but doesn't change anything">Look</button>
         <button type="button" role="radio" data-mode="ask" title="Peanut asks before running commands or changing files">Ask</button>
@@ -84,8 +88,12 @@
 
     <footer class="composer">
       <div class="composer-box" id="composer-box">
+        <div class="attachments" id="attachments" hidden></div>
         <textarea id="input" rows="1" placeholder="Ask Peanut anything" aria-label="Message"></textarea>
         <div class="composer-bar">
+          <button class="attach" id="attach" type="button" aria-label="Attach files" title="Attach files. You can also drop files here or paste a picture.">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20.5 11.5 12 20a5.5 5.5 0 0 1-7.8-7.8l8.9-8.9a3.7 3.7 0 0 1 5.2 5.2l-8.9 8.9a1.8 1.8 0 0 1-2.6-2.6l8.2-8.2"/></svg>
+          </button>
           <div class="pickers">
             <select class="picker" id="model" aria-label="Model" title="Which Claude model answers. Takes effect from your next message."></select>
             <select class="picker" id="effort" aria-label="Effort" title="How much thinking Claude puts in. More effort is slower and uses more of your plan."></select>
@@ -100,7 +108,19 @@
       </div>
       <div class="hint-row"><span id="mode-hint"></span></div>
     </footer>
+    <div class="drop-overlay" id="drop-overlay" hidden><div>Drop files to attach them</div></div>
   </main>
+
+  <aside class="preview" id="preview" hidden aria-label="Preview">
+    <header class="preview-bar">
+      <span class="preview-title" id="preview-title"></span>
+      <button type="button" class="preview-action" id="preview-open" title="Open it in its own app">Open</button>
+      <button type="button" class="preview-action close" id="preview-close" aria-label="Close the preview" title="Close">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>
+      </button>
+    </header>
+    <div class="preview-body" id="preview-body"></div>
+  </aside>
 </div>
 
 <dialog class="modal" id="modal" aria-labelledby="modal-title" aria-describedby="modal-text">

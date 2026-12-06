@@ -9,6 +9,7 @@ How a turn runs
   this process over a private Unix socket. Look/Ask/Auto map to Claude Code's plan/default/auto modes.
 """
 
+import base64
 import glob
 import json
 import os
@@ -22,6 +23,7 @@ import sys
 import tempfile
 import threading
 import time
+import urllib.parse
 import uuid
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -60,7 +62,7 @@ MODEL_CHOICES = (
 OLD_MODELS = {"": "default", "opus": "claude-opus-5-5", "sonnet": "claude-sonnet-5-5", "haiku": "claude-haiku-5-5"}
 # Any other model name you type: letters, digits and . _ : @ / - (no spaces, can't start with -), maybe [1m].
 CUSTOM_MODEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:@/-]{0,99}(\[1m\])?")
-PRE_ALLOWED = "mcp__peanutos__screenshot,mcp__peanutos__peanutos_status,mcp__peanutos__open_app"
+PRE_ALLOWED = "mcp__peanutos__screenshot,mcp__peanutos__peanutos_status,mcp__peanutos__open_app,mcp__peanutos__show"
 
 # Roblox Studio's built-in MCP server, reached through Vinegar's Wine (see /usr/bin/peanutos-roblox-studio-mcp).
 # Peanut adds it to a turn while Studio is open. Tools that only look don't ask first.
@@ -132,6 +134,106 @@ def nice_path(path):
     path = str(path or "")
     home = os.path.expanduser("~")
     return "~" + path[len(home):] if path == home or path.startswith(home + "/") else path
+
+
+# --- files: attachments and previews ---------------------------------------------------------
+
+# Pictures Claude can see directly (the API's image types). Bigger ones go by path; Claude Code's Read
+# tool opens and shrinks them.
+IMAGE_TYPES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif", ".webp": "image/webp"}
+IMAGE_INLINE_LIMIT = 3_750_000  # about 5 MB once base64-encoded, the API's limit for one picture
+UPLOAD_LIMIT = 50 * 1024 * 1024
+PREVIEW_TEXT_LIMIT = 2_000_000
+TOOL_IMAGE_LIMIT = 3_000_000  # pictures from tools (screenshots) shown in the chat, as base64 characters
+TEXT_KINDS = {
+    ".md": "markdown", ".markdown": "markdown",
+    ".txt": "text", ".log": "text", ".csv": "text", ".tsv": "text", ".json": "text", ".yaml": "text",
+    ".yml": "text", ".toml": "text", ".ini": "text", ".conf": "text", ".xml": "text", ".py": "text",
+    ".js": "text", ".ts": "text", ".lua": "text", ".luau": "text", ".sh": "text", ".c": "text", ".h": "text",
+    ".cpp": "text", ".cs": "text", ".java": "text", ".rs": "text", ".go": "text", ".css": "text", ".gd": "text",
+}
+ATTACHMENTS_OPEN = "<attachments>"
+ATTACHMENTS_CLOSE = "</attachments>"
+
+
+def human_size(size):
+    for unit in ("bytes", "KB", "MB", "GB"):
+        if size < 1024 or unit == "GB":
+            return f"{size:.0f} {unit}" if unit == "bytes" else f"{size:.1f} {unit}"
+        size /= 1024
+    return ""
+
+
+def file_kind(path):
+    ext = os.path.splitext(path)[1].lower()
+    if ext in IMAGE_TYPES:
+        return "image"
+    if ext == ".svg":
+        return "svg"
+    if ext in (".html", ".htm"):
+        return "html"
+    if ext == ".pdf":
+        return "pdf"
+    return TEXT_KINDS.get(ext, "file")
+
+
+def file_info(path):
+    """A file the person attached or Peanut shows: its path, name, size and kind, or None."""
+    try:
+        path = os.path.realpath(os.path.expanduser(str(path)))
+        if not os.path.isfile(path):
+            return None
+        size = os.path.getsize(path)
+    except (OSError, ValueError):
+        return None
+    return {"path": path, "name": os.path.basename(path), "size": size, "size_text": human_size(size),
+            "kind": file_kind(path), "url": "file://" + urllib.parse.quote(path)}
+
+
+def safe_name(name):
+    name = os.path.basename(str(name or "")).strip().replace("\0", "")
+    name = re.sub(r"[^\w.\- ()]+", "_", name).strip(". ") or "file"
+    return name[:120]
+
+
+def attachments_note(files):
+    """The text block that tells Claude about attached files (and lets the history show them again)."""
+    lines = [ATTACHMENTS_OPEN]
+    for info in files:
+        lines.append(f"- {info['path']} ({info['kind']}, {info['size_text']})")
+    lines.append(ATTACHMENTS_CLOSE)
+    lines.append("The person attached these files. Pictures small enough are included above; open the others "
+                 "with the Read tool.")
+    return "\n".join(lines)
+
+
+def parse_attachments_note(text):
+    """Attached files listed in a note made by attachments_note()."""
+    if not text.lstrip().startswith(ATTACHMENTS_OPEN):
+        return []
+    files = []
+    for line in text.split(ATTACHMENTS_CLOSE, 1)[0].splitlines()[1:]:
+        match = re.match(r"- (/.+?) \((\w+), ([^)]*)\)$", line.strip())
+        if match:
+            path = match.group(1)
+            files.append({"path": path, "name": os.path.basename(path), "kind": match.group(2),
+                          "size_text": match.group(3), "url": "file://" + urllib.parse.quote(path)})
+    return files
+
+
+def tool_image(content):
+    """The first picture in a tool result, as a data URL small enough to show, or ""."""
+    if not isinstance(content, list):
+        return ""
+    for block in content:
+        if not isinstance(block, dict) or block.get("type") != "image":
+            continue
+        source = block.get("source") if isinstance(block.get("source"), dict) else block
+        data = source.get("data")
+        mime = source.get("media_type") or source.get("mimeType") or "image/png"
+        if isinstance(data, str) and data and len(data) <= TOOL_IMAGE_LIMIT and re.fullmatch(r"image/[\w.+-]+", mime):
+            return f"data:{mime};base64,{data}"
+    return ""
 
 
 def result_text(content, limit=4000):
@@ -351,13 +453,18 @@ def load_transcript(session_id, limit=400):
                     b.get("text", "") for b in content
                     if isinstance(b, dict) and b.get("type") == "text" and not b.get("text", "").lstrip().startswith("<")
                 ]
-                if any(t.strip() for t in texts):
-                    items.append({"kind": "user", "text": "\n".join(texts)})
+                files = [
+                    f for b in content if isinstance(b, dict) and b.get("type") == "text"
+                    for f in parse_attachments_note(b.get("text", ""))
+                ]
+                if any(t.strip() for t in texts) or files:
+                    items.append({"kind": "user", "text": "\n".join(texts), "files": files})
                 for b in content:
                     if isinstance(b, dict) and b.get("type") == "tool_result" and b.get("tool_use_id") in tools:
                         card = tools[b["tool_use_id"]]
                         card["ok"] = not b.get("is_error")
                         card["output"] = result_text(b.get("content"), 2000)
+                        card["image"] = tool_image(b.get("content"))
             elif kind == "assistant" and isinstance(content, list):
                 for b in content:
                     if not isinstance(b, dict):
@@ -400,6 +507,8 @@ class Peanut:
         self.lock = threading.RLock()
         self.pending = {}
         self.always = {}
+        self.previews = set()
+        self.remote = {}
         self.studio_connected = False
         self.inbox = queue.Queue()
         threading.Thread(target=self._worker, daemon=True).start()
@@ -459,7 +568,18 @@ class Peanut:
         if kind == "hello":
             self.emit(self.state_event())
         elif kind == "send":
-            self.send(str(msg.get("text", "")), msg.get("mode"))
+            files = msg.get("attachments") if isinstance(msg.get("attachments"), list) else []
+            self.send(str(msg.get("text", "")), msg.get("mode"), [str(p) for p in files][:20])
+        elif kind == "attach_paths":
+            self.attach_paths(msg.get("paths") if isinstance(msg.get("paths"), list) else [])
+        elif kind == "upload":
+            self.upload(msg.get("name"), msg.get("data"))
+        elif kind == "open_file":
+            self.open_file(str(msg.get("path", "")))
+        elif kind == "preview_file":
+            self.show_file(str(msg.get("path", "")), str(msg.get("title", "")))
+        elif kind == "continue_elsewhere":
+            self.continue_elsewhere()
         elif kind == "new_chat":
             if self._idle():
                 self.current = None
@@ -483,6 +603,91 @@ class Peanut:
             url = str(msg.get("url", ""))
             if re.match(r"^https?://", url):
                 subprocess.Popen(["xdg-open", url], start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+    # --- attachments and previews -------------------------------------------------------------
+
+    def attach_paths(self, paths):
+        """Files the person picked or dropped (by path): tell the window what they are."""
+        files, missing = [], []
+        for path in paths[:20]:
+            info = file_info(path)
+            (files if info else missing).append(info or str(path))
+        if files:
+            self.emit({"type": "attached", "files": files})
+        if missing:
+            self.emit({"type": "notice", "level": "warn", "text": f"Couldn't attach {short(', '.join(missing), 200)}: not a file Peanut can open."})
+
+    def upload(self, name, data):
+        """A file dropped or pasted into the window as its contents: save it, then attach it."""
+        try:
+            raw = base64.b64decode(str(data or ""), validate=True)
+        except (ValueError, TypeError):
+            self.emit({"type": "notice", "level": "error", "text": "Couldn't read that file."})
+            return
+        if len(raw) > UPLOAD_LIMIT:
+            self.emit({"type": "notice", "level": "error", "text": f"That file is over {human_size(UPLOAD_LIMIT)}. Attach it from its folder instead (the paperclip)."})
+            return
+        folder = os.path.join(self.dir, "attachments", time.strftime("%Y-%m-%d"))
+        os.makedirs(folder, exist_ok=True)
+        base, ext = os.path.splitext(safe_name(name))
+        path = os.path.join(folder, base + ext)
+        counter = 1
+        while os.path.exists(path):
+            counter += 1
+            path = os.path.join(folder, f"{base} ({counter}){ext}")
+        with open(path, "wb") as f:
+            f.write(raw)
+        self.attach_paths([path])
+
+    def user_content(self, text, files):
+        """The message for Claude: pictures it can see directly, the text, and a list of attached files."""
+        content = []
+        for info in files:
+            mime = IMAGE_TYPES.get(os.path.splitext(info["path"])[1].lower())
+            if mime and info["size"] <= IMAGE_INLINE_LIMIT:
+                try:
+                    with open(info["path"], "rb") as f:
+                        data = base64.b64encode(f.read()).decode()
+                except OSError:
+                    continue
+                content.append({"type": "image", "source": {"type": "base64", "media_type": mime, "data": data}})
+        if text:
+            content.append({"type": "text", "text": text})
+        if files:
+            content.append({"type": "text", "text": attachments_note(files)})
+        return content
+
+    def open_file(self, path):
+        info = file_info(path)
+        if info:
+            subprocess.Popen(["xdg-open", info["path"]], start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+    def show_file(self, path, title="", from_tool=False):
+        """Show a file in the window: pictures in the chat, pages and documents in the preview panel.
+        Returns a sentence for Claude about what happened."""
+        info = file_info(path)
+        if not info:
+            return f"There's no file at {path}."
+        event = {"type": "preview", "title": title or info["name"], "from_tool": from_tool, **info}
+        if info["kind"] in ("markdown", "text"):
+            if info["size"] > PREVIEW_TEXT_LIMIT:
+                self.open_file(info["path"])
+                return f"{info['name']} is too big to preview, so it opened in its app instead."
+            with open(info["path"], encoding="utf-8", errors="replace") as f:
+                event["text"] = f.read()
+        elif info["kind"] in ("pdf", "file"):
+            self.open_file(info["path"])
+            return f"Opened {info['name']} in its app (Peanut can't preview this kind of file)."
+        with self.lock:
+            self.previews.add(info["url"])
+        self.emit(event)
+        where = "in the chat" if info["kind"] == "image" else "in a preview next to the chat"
+        return f"Showed {info['name']} to the person {where}."
+
+    def preview_allowed(self, url):
+        """Whether the window may load this file in its preview panel (the page asks for these)."""
+        with self.lock:
+            return str(url).split("#", 1)[0] in self.previews
 
     def set_model(self, model, confirmed_credits=False):
         model = str(model or "").strip()
@@ -536,6 +741,74 @@ class Peanut:
             "running": bool(self.proc),
         }
 
+    # --- continue on the phone or the web (Claude Code's Remote Control) ------------------------
+
+    def remote_open(self, session):
+        """Whether this chat is open in a Remote Control window right now."""
+        proc = self.remote.get(session) if session else None
+        if proc is None:
+            return False
+        if proc.poll() is None:
+            return True
+        self.remote.pop(session, None)
+        return False
+
+    def remote_args(self, claude, session, name, mode):
+        studio = studio_mcp_ready()
+        model = self.settings.get("model") or "default"
+        args = [
+            claude, "--resume", session, "--remote-control", name,
+            "--permission-mode", MODES[mode],
+            "--mcp-config", json.dumps(self.mcp_config(studio)),
+            "--allowedTools", self.allowed_tools(studio),
+            "--add-dir", os.path.expanduser("~"),
+            "--model", model,
+        ]
+        if os.path.exists(SYSTEM_PROMPT):
+            args += ["--append-system-prompt-file", SYSTEM_PROMPT]
+        if self.effort_for(model):
+            args += ["--effort", self.effort_for(model)]
+        return args
+
+    def continue_elsewhere(self):
+        """Open the current chat in Claude Code with Remote Control on, in a terminal window, so the
+        person can carry on from the Claude app on their phone or claude.ai/code (and share it there)."""
+        if not self._idle():
+            return
+        session = self.current
+        if not session:
+            self.emit({"type": "notice", "level": "info", "text": "Send Peanut a message first, then you can continue the chat on your phone."})
+            return
+        if self.remote_open(session):
+            self.emit({"type": "notice", "level": "info", "text": "This chat is already open for your phone (the Remote Control window)."})
+            return
+        claude = find_claude()
+        if not claude or not shutil.which("konsole"):
+            self.emit({"type": "notice", "level": "error", "text": "Couldn't open Remote Control: Claude Code or the terminal app is missing."})
+            return
+        title = next((c.get("title", "") for c in self.conversations if c["id"] == session), "") or "chat"
+        name = short(f"Peanut: {title}", 60)
+        cmd = ["konsole", "--separate", "--hide-menubar", "--workdir", self.workspace, "-e",
+               *self.remote_args(claude, session, name, self.settings["mode"])]
+        try:
+            proc = subprocess.Popen(cmd, cwd=self.workspace, env=self.claude_env(), start_new_session=True,
+                                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except OSError as exc:
+            self.emit({"type": "notice", "level": "error", "text": f"Couldn't open Remote Control: {exc}"})
+            return
+        self.remote[session] = proc
+        threading.Thread(target=self._watch_remote, args=(session, proc), daemon=True).start()
+        self.emit({"type": "remote", "session": session, "open": True, "name": name})
+
+    def _watch_remote(self, session, proc):
+        proc.wait()
+        with self.lock:
+            if self.remote.get(session) is proc:
+                self.remote.pop(session, None)
+        self.emit({"type": "remote", "session": session, "open": False})
+        if self.current == session and not self.proc:
+            self.open_chat(session)  # show what happened while it was on the phone
+
     def run_in_terminal(self, script):
         if shutil.which("konsole"):
             cmd = ["konsole", "--hide-menubar", "-e", "bash", "-lc", script]
@@ -574,7 +847,8 @@ class Peanut:
         if not entry:
             return
         self.current = conv_id
-        self.emit({"type": "history", "id": conv_id, "title": entry.get("title", ""), "items": load_transcript(conv_id)})
+        self.emit({"type": "history", "id": conv_id, "title": entry.get("title", ""), "items": load_transcript(conv_id),
+                   "remote": self.remote_open(conv_id)})
 
     def delete_chat(self, conv_id):
         if not self._idle():
@@ -595,7 +869,7 @@ class Peanut:
 
     # --- running a turn ------------------------------------------------------------------------------
 
-    def claude_args(self, claude, mode, session, studio=False):
+    def mcp_config(self, studio=False):
         mcp = {
             "mcpServers": {
                 "peanutos": {
@@ -606,10 +880,20 @@ class Peanut:
                 }
             }
         }
-        allowed = PRE_ALLOWED
         if studio:
             mcp["mcpServers"][STUDIO_SERVER] = {"type": "stdio", "command": STUDIO_MCP, "args": []}
+        return mcp
+
+    @staticmethod
+    def allowed_tools(studio=False):
+        allowed = PRE_ALLOWED
+        if studio:
             allowed += "," + ",".join(f"mcp__{STUDIO_SERVER}__{tool}" for tool in STUDIO_LOOK_TOOLS)
+        return allowed
+
+    def claude_args(self, claude, mode, session, studio=False):
+        mcp = self.mcp_config(studio)
+        allowed = self.allowed_tools(studio)
         args = [
             claude, "-p",
             "--output-format", "stream-json", "--verbose", "--include-partial-messages",
@@ -648,9 +932,15 @@ class Peanut:
             env.pop("CLAUDE_CODE_EFFORT_LEVEL", None)  # it would win over the level picked in Peanut
         return env
 
-    def send(self, text, mode=None):
+    def send(self, text, mode=None, attachments=()):
         text = text.strip()
-        if not text:
+        files = [info for info in (file_info(p) for p in attachments) if info]
+        if not text and not files:
+            return
+        if self.remote_open(self.current):
+            self.emit({"type": "turn_end", "turn": None, "ok": False,
+                       "error": "This chat is open on your phone or the web right now (the Remote Control window). "
+                                "Close that window first, or start a new chat here."})
             return
         with self.lock:
             if self.proc:
@@ -665,7 +955,8 @@ class Peanut:
                 self._save(self.settings_path, self.settings)
             mode = self.settings["mode"]
             turn = {
-                "id": uuid.uuid4().hex, "mode": mode, "text": text, "model": self.settings.get("model") or "default",
+                "id": uuid.uuid4().hex, "mode": mode, "model": self.settings.get("model") or "default",
+                "text": text or ", ".join(info["name"] for info in files),
                 "session": self.current, "started_session": self.current,
                 "conv_key": self.current or "new-" + uuid.uuid4().hex,
                 "counter": 0, "streamed": False, "stderr": [], "result": None, "stopped": False,
@@ -680,7 +971,7 @@ class Peanut:
                 self.emit({"type": "turn_end", "turn": turn["id"], "ok": False, "error": f"Couldn't start Claude Code: {exc}"})
                 return
             self.proc, self.turn = proc, turn
-        message = {"type": "user", "message": {"role": "user", "content": [{"type": "text", "text": text}]}}
+        message = {"type": "user", "message": {"role": "user", "content": self.user_content(text, files)}}
         try:
             proc.stdin.write((json.dumps(message) + "\n").encode())
             proc.stdin.close()
@@ -784,6 +1075,7 @@ class Peanut:
                         self.emit({
                             "type": "tool_end", "turn": tid, "id": block.get("tool_use_id"),
                             "ok": not block.get("is_error"), "output": result_text(block.get("content")),
+                            "image": tool_image(block.get("content")),
                         })
             return
         if kind == "result":
@@ -891,7 +1183,7 @@ class Peanut:
         runtime = os.environ.get("XDG_RUNTIME_DIR") or tempfile.gettempdir()
         folder = os.path.join(runtime, "peanut")
         os.makedirs(folder, mode=0o700, exist_ok=True)
-        self.socket_path = os.path.join(folder, f"approve-{os.getpid()}.sock")
+        self.socket_path = os.path.join(folder, f"approve-{os.getpid()}-{uuid.uuid4().hex[:8]}.sock")
         try:
             os.unlink(self.socket_path)
         except FileNotFoundError:
@@ -925,7 +1217,11 @@ class Peanut:
                 request = json.loads(buf.decode())
             except ValueError:
                 return
-            answer = self.decide(request if isinstance(request, dict) else {})
+            request = request if isinstance(request, dict) else {}
+            if request.get("type") == "show":
+                answer = {"text": self.show_file(str(request.get("path", "")), str(request.get("title", "")), from_tool=True)}
+            else:
+                answer = self.decide(request)
             try:
                 conn.sendall((json.dumps(answer) + "\n").encode())
             except OSError:

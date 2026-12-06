@@ -73,7 +73,10 @@ def main():
         return 2
 
     line = sys.stdin.readline()
-    prompt = json.loads(line)["message"]["content"][0]["text"] if line.strip() else ""
+    content = json.loads(line)["message"]["content"] if line.strip() else []
+    with open(os.path.expanduser("~/fake-claude-input.json"), "w") as f:
+        json.dump(content, f)  # so tests can check what Peanut sent
+    prompt = " ".join(b.get("text", "") for b in content if isinstance(b, dict) and b.get("type") == "text")
     session = arg("--resume") or str(uuid.uuid4())
     mode = arg("--permission-mode", "default")
     with open(os.path.expanduser("~/fake-claude-args.json"), "w") as f:
@@ -90,11 +93,25 @@ def main():
     project = os.path.join(os.path.expanduser("~/.claude/projects"), "-fake-peanut-workspace")
     os.makedirs(project, exist_ok=True)
     transcript = open(os.path.join(project, session + ".jsonl"), "a")
-    transcript.write(json.dumps({"type": "user", "message": {"role": "user", "content": [{"type": "text", "text": prompt}]}}) + "\n")
+    transcript.write(json.dumps({"type": "user", "message": {"role": "user", "content": content or [{"type": "text", "text": prompt}]}}) + "\n")
 
     if "fail" in prompt:
         out({"type": "result", "subtype": "success", "is_error": True, "result": "Invalid API key · Please run /login", "session_id": session})
         return 1
+
+    if "picture" in prompt:
+        out({"type": "stream_event", "event": {"type": "message_start", "message": {}}, "parent_tool_use_id": None})
+        tool_id = "toolu_" + uuid.uuid4().hex[:12]
+        shot = {"type": "assistant", "message": {"role": "assistant", "content": [{"type": "tool_use", "id": tool_id, "name": "mcp__peanutos__screenshot", "input": {}}]}, "parent_tool_use_id": None, "session_id": session}
+        out(shot)
+        transcript.write(json.dumps(shot) + "\n")
+        pixel = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8/58BAwAI/AL+hc2rNAAAAABJRU5ErkJggg=="
+        result = {"type": "user", "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": tool_id, "content": [{"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": pixel}}, {"type": "text", "text": "Screenshot (screen)."}]}]}, "parent_tool_use_id": None, "session_id": session}
+        out(result)
+        transcript.write(json.dumps(result) + "\n")
+        transcript.close()
+        out({"type": "result", "subtype": "success", "is_error": False, "result": "", "session_id": session})
+        return 0
 
     if "quick" in prompt:
         out({"type": "stream_event", "event": {"type": "message_start", "message": {}}, "parent_tool_use_id": None})

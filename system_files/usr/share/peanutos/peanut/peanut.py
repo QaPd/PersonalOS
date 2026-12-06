@@ -8,6 +8,7 @@ There is no network port: everything stays inside this process.
 
 import json
 import os
+import secrets
 import sys
 
 import gi
@@ -33,7 +34,16 @@ class PeanutWindow(Gtk.ApplicationWindow):
         self.set_default_size(1060, 760)
         self.set_icon_name(APP_ID)
 
+        # Only Peanut's own page gets this token, so a page shown in the preview panel can't talk to
+        # the engine even if WebKit lets frames reach the message handler.
+        self.token = secrets.token_urlsafe(24)
         manager = WebKit2.UserContentManager()
+        manager.add_script(WebKit2.UserScript.new(
+            f"if (location.href.split('#')[0] === {json.dumps(UI_URI)}) window.__peanutToken = {json.dumps(self.token)};",
+            WebKit2.UserContentInjectedFrames.TOP_FRAME,
+            WebKit2.UserScriptInjectionTime.START,
+            None, None,
+        ))
         manager.register_script_message_handler("peanut")
         manager.connect("script-message-received::peanut", self.on_page_message)
         self.view = WebKit2.WebView.new_with_user_content_manager(manager)
@@ -41,7 +51,8 @@ class PeanutWindow(Gtk.ApplicationWindow):
         settings = self.view.get_settings()
         settings.set_enable_developer_extras(DEBUG)
         settings.set_enable_write_console_messages_to_stdout(DEBUG)
-        settings.set_allow_file_access_from_file_urls(True)
+        settings.set_allow_file_access_from_file_urls(False)
+        settings.set_allow_universal_access_from_file_urls(False)
         settings.set_javascript_can_open_windows_automatically(False)
         settings.set_enable_back_forward_navigation_gestures(False)
 
@@ -81,16 +92,37 @@ class PeanutWindow(Gtk.ApplicationWindow):
             message = json.loads(value.to_string())
         except (ValueError, AttributeError):
             return
-        self.engine.handle(message)
+        if not isinstance(message, dict) or message.pop("token", None) != self.token:
+            return  # not from Peanut's own page
+        if message.get("type") == "pick_files":
+            self.pick_files()
+        else:
+            self.engine.handle(message)
+
+    def pick_files(self):
+        chooser = Gtk.FileChooserNative.new("Attach files", self, Gtk.FileChooserAction.OPEN, "Attach", "Cancel")
+        chooser.set_select_multiple(True)
+        if chooser.run() == Gtk.ResponseType.ACCEPT:
+            paths = [f.get_path() for f in chooser.get_files() if f.get_path()]
+            if paths:
+                self.engine.handle({"type": "attach_paths", "paths": paths})
+        chooser.destroy()
 
     def on_decide_policy(self, _view, decision, decision_type):
         if decision_type not in (WebKit2.PolicyDecisionType.NAVIGATION_ACTION, WebKit2.PolicyDecisionType.NEW_WINDOW_ACTION):
             return False
-        uri = decision.get_navigation_action().get_request().get_uri() or ""
-        if uri.split("#", 1)[0] == UI_URI and decision_type == WebKit2.PolicyDecisionType.NAVIGATION_ACTION:
+        action = decision.get_navigation_action()
+        uri = action.get_request().get_uri() or ""
+        is_nav = decision_type == WebKit2.PolicyDecisionType.NAVIGATION_ACTION
+        if uri.split("#", 1)[0] == UI_URI and is_nav:
+            return False
+        # The preview panel (a sandboxed frame, see ui/app.js) may load only the files Peanut showed.
+        # The page itself never navigates; only Peanut's own page gets the bridge token anyway.
+        if is_nav and (uri in ("about:blank", "about:srcdoc") or self.engine.preview_allowed(uri)):
             return False
         decision.ignore()
-        if uri.startswith(("http://", "https://")):
+        # Web links open in the browser, but only when clicked (a preview can't open tabs by itself).
+        if uri.startswith(("http://", "https://")) and action.is_user_gesture():
             Gio.AppInfo.launch_default_for_uri(uri, None)
         return True
 

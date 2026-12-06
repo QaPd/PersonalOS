@@ -11,9 +11,13 @@
     return node;
   };
 
+  // Peanut's window gives only this page a token; the engine ignores messages without it.
+  const TOKEN = window.__peanutToken || "";
+  try { delete window.__peanutToken; } catch (err) { window.__peanutToken = undefined; }
+
   const bridge = {
     send(message) {
-      const payload = JSON.stringify(message);
+      const payload = JSON.stringify(Object.assign({}, message, { token: TOKEN }));
       const handler = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.peanut;
       if (handler) handler.postMessage(payload);
       else if (typeof window.peanutDevSend === "function") window.peanutDevSend(payload);
@@ -40,6 +44,8 @@
     setup: null,
     turn: null,
     pollTimer: null,
+    attachments: [],
+    remote: new Set(),
     models: [],
     model: "default",
     effort: "",
@@ -63,9 +69,25 @@
     modes: $("modes"),
     hint: $("mode-hint"),
     appButton: $("claude-app"),
+    attachRow: $("attachments"),
+    attach: $("attach"),
+    drop: $("drop-overlay"),
+    remote: $("remote"),
+    preview: $("preview"),
+    previewTitle: $("preview-title"),
+    previewBody: $("preview-body"),
+    previewOpen: $("preview-open"),
   };
 
   // --- Markdown ---------------------------------------------------------------------------
+  const escapeAttr = (value) => String(value || "").replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  if (window.marked && window.marked.use) {
+    // Pictures keep their address in data-local; showImages() decides which ones may load.
+    window.marked.use({ renderer: { image(href, title, text) {
+      return `<img data-local="${escapeAttr(href)}" alt="${escapeAttr(text)}"${title ? ` title="${escapeAttr(title)}"` : ""}>`;
+    } } });
+  }
+
   function renderMarkdown(text) {
     let html;
     try {
@@ -76,9 +98,43 @@
     }
     return window.DOMPurify.sanitize(html, {
       USE_PROFILES: { html: true },
-      FORBID_TAGS: ["style", "form", "input", "button", "textarea", "select", "iframe", "img", "video", "audio", "svg", "math"],
-      FORBID_ATTR: ["style", "class", "id"],
+      FORBID_TAGS: ["style", "form", "input", "button", "textarea", "select", "iframe", "video", "audio", "svg", "math"],
+      FORBID_ATTR: ["style", "class", "id", "src", "srcset"],
     });
+  }
+
+  // Only pictures on this PC (or embedded) load; web pictures become links, so nothing is fetched.
+  function localImageUrl(href) {
+    href = String(href || "").trim();
+    if (href.startsWith("/")) return "file://" + encodeURI(href);
+    if (/^file:\/\/\//i.test(href)) return href;
+    if (/^data:image\/(png|jpe?g|gif|webp);base64,/i.test(href)) return href;
+    return "";
+  }
+  function showImages(root) {
+    for (const img of root.querySelectorAll("img[data-local]")) {
+      const href = img.getAttribute("data-local");
+      const url = localImageUrl(href);
+      if (!url) {
+        const link = el("a", null, img.getAttribute("alt") || href);
+        if (/^https?:\/\//i.test(href)) link.setAttribute("href", href);
+        img.replaceWith(link);
+        continue;
+      }
+      img.removeAttribute("data-local");
+      img.src = url;
+      img.className = "md-image";
+      img.loading = "lazy";
+      img.addEventListener("click", () => openPreview({ kind: "image", url, title: img.alt || "Picture", path: pathFromUrl(url) }));
+    }
+  }
+  function setProse(node, text) {
+    node.innerHTML = renderMarkdown(text);
+    showImages(node);
+  }
+  function pathFromUrl(url) {
+    if (!/^file:\/\//i.test(url)) return "";
+    try { return decodeURIComponent(url.replace(/^file:\/\//i, "")); } catch (err) { return ""; }
   }
 
   // --- Scrolling ------------------------------------------------------------------------------
@@ -101,9 +157,46 @@
   }
   function showWelcome(show) { ui.welcome.hidden = !show; }
 
-  function addUser(text) {
+  function fileChip(file, onRemove) {
+    const chip = el("div", "chip " + (file.kind || "file"));
+    chip.title = file.path || file.name;
+    if (file.kind === "image" && file.url) {
+      const thumb = el("img", "thumb");
+      thumb.src = file.url;
+      thumb.alt = "";
+      chip.appendChild(thumb);
+    } else {
+      chip.appendChild(el("span", "file-icon", (file.name.split(".").pop() || "file").slice(0, 4).toUpperCase()));
+    }
+    const label = el("span", "chip-text");
+    label.append(el("span", "chip-name", file.name), el("span", "chip-size", file.size_text || ""));
+    chip.appendChild(label);
+    if (onRemove) {
+      const x = el("button", "chip-remove", "×");
+      x.type = "button";
+      x.title = "Remove";
+      x.addEventListener("click", onRemove);
+      chip.appendChild(x);
+    } else {
+      chip.classList.add("clickable");
+      chip.addEventListener("click", () => {
+        if (file.kind === "image") openPreview({ kind: "image", url: file.url, title: file.name, path: file.path });
+        else bridge.send({ type: "preview_file", path: file.path, title: file.name });
+      });
+    }
+    return chip;
+  }
+
+  function addUser(text, files) {
     const row = el("div", "msg user");
-    row.appendChild(el("div", "bubble", text));
+    const bubble = el("div", "bubble");
+    if (text) bubble.appendChild(el("div", "bubble-text", text));
+    if (files && files.length) {
+      const list = el("div", "chips");
+      for (const file of files) list.appendChild(fileChip(file));
+      bubble.appendChild(list);
+    }
+    row.appendChild(bubble);
     ui.messages.appendChild(row);
     S.stick = true;
     scrollDown(true);
@@ -112,7 +205,7 @@
   function addAssistantText(text) {
     const row = el("div", "msg assistant");
     const prose = el("div", "prose");
-    prose.innerHTML = renderMarkdown(text);
+    setProse(prose, text);
     row.appendChild(prose);
     ui.messages.appendChild(row);
   }
@@ -152,7 +245,7 @@
     return s;
   }
   function paint(s, final) {
-    s.el.innerHTML = renderMarkdown(s.text);
+    setProse(s.el, s.text);
     s.el.classList.toggle("cursor", !final && S.running);
     scrollDown();
   }
@@ -168,6 +261,15 @@
     const s = segment(seg);
     s.text = text;
     paint(s, true);
+  }
+
+  function addToolImage(card, url, title) {
+    if (!url || card.querySelector(".tool-image")) return;
+    const img = el("img", "tool-image");
+    img.src = url;
+    img.alt = title || "Picture";
+    img.addEventListener("click", () => openPreview({ kind: "image", url, title: title || "Picture" }));
+    card.insertBefore(img, card.querySelector(".tool-body"));
   }
 
   function toolCard(id, title, detail, ok, output, sub, running) {
@@ -215,6 +317,8 @@
       card._parts.outputPre.textContent = ev.output;
       card._parts.outputPre.hidden = false;
     }
+    if (ev.image) addToolImage(card, ev.image, card._parts.title.textContent);
+    scrollDown();
   }
 
   function approvalCard(ev) {
@@ -309,14 +413,17 @@
     const items = ev.items || [];
     showWelcome(items.length === 0);
     for (const item of items) {
-      if (item.kind === "user") addUser(item.text);
+      if (item.kind === "user") addUser(item.text, item.files);
       else if (item.kind === "assistant") addAssistantText(item.text);
       else if (item.kind === "tool") {
         const row = el("div", "msg assistant");
-        row.appendChild(toolCard(item.id, item.title, item.detail, item.ok !== false, item.output, false, false));
+        const card = toolCard(item.id, item.title, item.detail, item.ok !== false, item.output, false, false);
+        if (item.image) addToolImage(card, item.image, item.title);
+        row.appendChild(card);
         ui.messages.appendChild(row);
       }
     }
+    setRemote(ev.id, !!ev.remote);
     renderList();
     S.stick = true;
     scrollDown(true);
@@ -565,7 +672,138 @@
     ui.box.classList.toggle("disabled", !ok);
     ui.send.hidden = S.running;
     ui.stop.hidden = !S.running;
-    ui.send.disabled = !ok || !ui.input.value.trim();
+    ui.send.disabled = !ok || (!ui.input.value.trim() && !S.attachments.length);
+    ui.attach.disabled = !ok;
+    ui.remote.disabled = !S.current || S.running;
+  }
+
+  // --- Attachments ------------------------------------------------------------------------------
+  const UPLOAD_LIMIT = 50 * 1024 * 1024;
+
+  function renderAttachments() {
+    ui.attachRow.textContent = "";
+    ui.attachRow.hidden = !S.attachments.length;
+    S.attachments.forEach((file, index) => {
+      ui.attachRow.appendChild(fileChip(file, () => {
+        S.attachments.splice(index, 1);
+        renderAttachments();
+        updateComposer();
+      }));
+    });
+  }
+
+  function addAttachments(files) {
+    for (const file of files || []) {
+      if (!S.attachments.some((f) => f.path === file.path) && S.attachments.length < 20) S.attachments.push(file);
+    }
+    renderAttachments();
+    updateComposer();
+    ui.input.focus();
+  }
+
+  // Files dropped or pasted: by path when the desktop says where they are, otherwise by contents.
+  function takeFiles(dataTransfer) {
+    const uris = (dataTransfer.getData && dataTransfer.getData("text/uri-list") || "")
+      .split(/\r?\n/).map((line) => line.trim()).filter((line) => /^file:\/\//i.test(line));
+    if (uris.length) {
+      bridge.send({ type: "attach_paths", paths: uris.map(pathFromUrl).filter(Boolean) });
+      return true;
+    }
+    const files = Array.from(dataTransfer.files || []);
+    for (const file of files) {
+      if (file.size > UPLOAD_LIMIT) {
+        notice("warn", `${file.name} is too big to drop in. Use the paperclip to attach it from its folder.`);
+        continue;
+      }
+      const reader = new FileReader();
+      reader.onload = () => {
+        const data = String(reader.result || "").replace(/^data:[^,]*,/, "");
+        bridge.send({ type: "upload", name: file.name || "pasted-picture.png", data });
+      };
+      reader.readAsDataURL(file);
+    }
+    return files.length > 0;
+  }
+
+  // --- Preview panel -----------------------------------------------------------------------------
+  function openPreview(item) {
+    ui.previewBody.textContent = "";
+    ui.previewTitle.textContent = item.title || item.name || "Preview";
+    S.previewPath = item.path || "";
+    ui.previewOpen.hidden = !S.previewPath;
+    if (item.kind === "image" || item.kind === "svg") {
+      const img = el("img", "preview-image");
+      img.src = item.url;
+      img.alt = item.title || "";
+      img.addEventListener("click", () => img.classList.toggle("actual"));
+      ui.previewBody.appendChild(img);
+    } else if (item.kind === "html") {
+      const frame = document.createElement("iframe");
+      frame.name = "peanut-preview";
+      // Runs its own scripts, but can't reach Peanut's page, open windows or move this page.
+      frame.setAttribute("sandbox", "allow-scripts allow-forms allow-modals allow-pointer-lock");
+      frame.setAttribute("referrerpolicy", "no-referrer");
+      frame.title = item.title || "Preview";
+      frame.src = item.url;
+      ui.previewBody.appendChild(frame);
+    } else if (item.kind === "markdown") {
+      const doc = el("div", "prose preview-doc");
+      setProse(doc, item.text || "");
+      ui.previewBody.appendChild(doc);
+    } else {
+      ui.previewBody.appendChild(el("pre", "preview-text", item.text || ""));
+    }
+    ui.preview.hidden = false;
+    document.body.classList.add("previewing");
+  }
+
+  function closePreview() {
+    ui.preview.hidden = true;
+    ui.previewBody.textContent = "";
+    document.body.classList.remove("previewing");
+  }
+
+  function previewEvent(ev) {
+    if (ev.kind === "image" && ev.from_tool) {
+      // Pictures Peanut shows go in the chat; click one to see it bigger.
+      const img = el("img", "md-image shown");
+      img.src = ev.url;
+      img.alt = ev.title || ev.name || "";
+      img.addEventListener("click", () => openPreview({ kind: "image", url: ev.url, title: ev.title, path: ev.path }));
+      const caption = el("div", "shown-caption", ev.title || ev.name || "");
+      const figure = el("figure", "shown-figure");
+      figure.append(img, caption);
+      append(figure);
+      return;
+    }
+    openPreview(ev);
+    if (ev.from_tool && S.turn) {
+      const reopen = el("button", "reopen", `Show ${ev.title || ev.name} again`);
+      reopen.type = "button";
+      reopen.addEventListener("click", () => openPreview(ev));
+      append(reopen);
+    }
+  }
+
+  // --- On your phone ----------------------------------------------------------------------------
+  function setRemote(session, open) {
+    if (session) {
+      if (open) S.remote.add(session); else S.remote.delete(session);
+    }
+    const here = !!S.current && S.remote.has(S.current);
+    ui.remote.classList.toggle("on", here);
+    ui.remote.querySelector("span").textContent = here ? "Open on your phone" : "On your phone";
+    updateComposer();
+  }
+
+  function remoteEvent(ev) {
+    setRemote(ev.session, ev.open);
+    if (ev.session !== S.current) return;
+    if (ev.open) {
+      notice("info", `This chat is open for your phone. In the Claude app, tap Code and pick “${ev.name}”, or find it `
+        + "at claude.ai/code, where Share makes a link for others. Keep the Remote Control window open while you use it; "
+        + "close it to continue here.");
+    }
   }
 
   function autosize() {
@@ -576,15 +814,19 @@
 
   function sendText(text) {
     text = (text || "").trim();
-    if (!text || S.running || !ready()) return;
+    const files = S.attachments.slice();
+    if ((!text && !files.length) || S.running || !ready()) return;
     showWelcome(false);
-    if (!S.current) ui.title.textContent = text.length > 60 ? text.slice(0, 59) + "…" : text;
-    addUser(text);
+    const title = text || files.map((f) => f.name).join(", ");
+    if (!S.current) ui.title.textContent = title.length > 60 ? title.slice(0, 59) + "…" : title;
+    addUser(text, files);
     S.running = true;
     newTurn();
     updateComposer();
-    bridge.send({ type: "send", text, mode: S.mode });
+    bridge.send({ type: "send", text, mode: S.mode, attachments: files.map((f) => f.path) });
     ui.input.value = "";
+    S.attachments = [];
+    renderAttachments();
     autosize();
   }
 
@@ -618,6 +860,9 @@
       case "turn_end": endTurn(ev); break;
       case "mode": setMode(ev.mode, false); break;
       case "settings": applySettings(ev.settings); break;
+      case "attached": addAttachments(ev.files); break;
+      case "preview": previewEvent(ev); break;
+      case "remote": remoteEvent(ev); break;
       case "model": break;
       default: break;
     }
@@ -638,6 +883,7 @@
   ui.stop.addEventListener("click", () => bridge.send({ type: "stop" }));
   document.addEventListener("keydown", (e) => {
     if (ui.modal.open) return;
+    if (e.key === "Escape" && !S.running && !ui.preview.hidden) { closePreview(); return; }
     if (e.key === "Escape" && S.running) bridge.send({ type: "stop" });
     if (e.key.toLowerCase() === "n" && e.ctrlKey && !S.running) { e.preventDefault(); bridge.send({ type: "new_chat" }); }
   });
@@ -652,6 +898,37 @@
   ui.effort.addEventListener("change", () => {
     S.effort = ui.effort.value;
     bridge.send({ type: "set_effort", effort: S.effort });
+  });
+  ui.attach.addEventListener("click", () => bridge.send({ type: "pick_files" }));
+  ui.remote.addEventListener("click", () => { if (S.current && !S.running) bridge.send({ type: "continue_elsewhere" }); });
+  ui.previewOpen.addEventListener("click", () => { if (S.previewPath) bridge.send({ type: "open_file", path: S.previewPath }); });
+  $("preview-close").addEventListener("click", closePreview);
+  ui.input.addEventListener("paste", (e) => {
+    if (e.clipboardData && e.clipboardData.files && e.clipboardData.files.length && ready()) {
+      e.preventDefault();
+      takeFiles(e.clipboardData);
+    }
+  });
+  // Dropping files anywhere in the window attaches them.
+  let dragDepth = 0;
+  const hasFiles = (e) => e.dataTransfer && Array.from(e.dataTransfer.types || []).some((t) => t === "Files" || t === "text/uri-list");
+  document.addEventListener("dragenter", (e) => {
+    if (!hasFiles(e) || !ready()) return;
+    e.preventDefault();
+    dragDepth += 1;
+    ui.drop.hidden = false;
+  });
+  document.addEventListener("dragover", (e) => { if (hasFiles(e)) e.preventDefault(); });
+  document.addEventListener("dragleave", () => {
+    dragDepth = Math.max(0, dragDepth - 1);
+    if (!dragDepth) ui.drop.hidden = true;
+  });
+  document.addEventListener("drop", (e) => {
+    dragDepth = 0;
+    ui.drop.hidden = true;
+    if (!hasFiles(e)) return;
+    e.preventDefault();
+    if (ready()) takeFiles(e.dataTransfer);
   });
   for (const b of $("suggestions").querySelectorAll("button")) b.addEventListener("click", () => sendText(b.textContent));
   for (const b of document.querySelectorAll("[data-setup]")) {

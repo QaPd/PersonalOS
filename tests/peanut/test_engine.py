@@ -8,6 +8,7 @@ import json
 import os
 import queue
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -278,7 +279,92 @@ def main():
         studio.wait()
     print("ok  Roblox Studio connects while it's open, says so once, explains a failure")
 
-    # 12. Signed out shows setup
+    # 12. Attachments: dropped contents are saved, files by path are checked, pictures go to Claude directly
+    import base64 as b64
+    pixel = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8/58BAwAI/AL+hc2rNAAAAABJRU5ErkJggg=="
+    engine.handle({"type": "upload", "name": "../../evil name?.png", "data": pixel})
+    shot = rec.wait("attached")["files"][0]
+    assert shot["kind"] == "image" and shot["name"] == "evil name_.png", shot
+    assert shot["path"].startswith(os.path.join(home, ".local/share/peanut/attachments/")), shot["path"]
+    assert open(shot["path"], "rb").read() == b64.b64decode(pixel)
+    engine.handle({"type": "upload", "name": "evil name?.png", "data": pixel})
+    assert rec.wait("attached")["files"][0]["name"] == "evil name_ (2).png", "no overwriting"
+    notes = os.path.join(home, "notes.md")
+    with open(notes, "w") as f:
+        f.write("# Notes\n")
+    engine.handle({"type": "attach_paths", "paths": [notes, os.path.join(home, "nope.txt")]})
+    assert rec.wait("attached")["files"][0]["kind"] == "markdown"
+    assert "Couldn't attach" in rec.wait("notice")["text"]
+    engine.handle({"type": "new_chat"})
+    rec.wait("history")
+    engine.handle({"type": "send", "text": "quick, what's in these?", "mode": "ask", "attachments": [shot["path"], notes]})
+    rec.wait("turn_end")
+    with open(os.path.join(home, "fake-claude-input.json")) as f:
+        sent = json.load(f)
+    assert [b["type"] for b in sent] == ["image", "text", "text"], sent
+    assert sent[0]["source"] == {"type": "base64", "media_type": "image/png", "data": pixel}
+    assert sent[1]["text"] == "quick, what's in these?" and notes in sent[2]["text"], sent
+    attach_session = engine.current
+    engine.handle({"type": "open_chat", "id": attach_session})
+    item = rec.wait("history")["items"][0]
+    assert item["text"] == "quick, what's in these?" and [f["name"] for f in item["files"]] == ["evil name_.png", "notes.md"], item
+    print("ok  attachments: saved safely, pictures sent directly, files listed, shown again in history")
+
+    # 13. Pictures from tools reach the chat; the show tool previews files
+    engine.handle({"type": "send", "text": "take a picture", "mode": "ask"})
+    end_tool = rec.wait("tool_end")
+    assert end_tool["image"] == "data:image/png;base64," + pixel, end_tool
+    rec.wait("turn_end")
+    page = os.path.join(home, "app.html")
+    with open(page, "w") as f:
+        f.write("<h1>Hi</h1>")
+
+    def ask_socket(request):
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+            sock.connect(engine.socket_path)
+            sock.sendall((json.dumps(request) + "\n").encode())
+            return json.loads(sock.makefile().readline())
+
+    answer = ask_socket({"type": "show", "path": page, "title": "My app"})
+    shown = rec.wait("preview")
+    assert shown["kind"] == "html" and shown["title"] == "My app" and shown["from_tool"], shown
+    assert "next to the chat" in answer["text"], answer
+    assert engine.preview_allowed(shown["url"]) and engine.preview_allowed(shown["url"] + "#top")
+    assert not engine.preview_allowed("file://" + notes), "only what was shown"
+    ask_socket({"type": "show", "path": notes})
+    assert rec.wait("preview")["text"] == "# Notes\n"
+    assert "no file" in ask_socket({"type": "show", "path": "/nope"})["text"]
+    print("ok  screenshots in the chat; show previews pages and documents, only those load")
+
+    # 14. On your phone: Remote Control in a terminal; Peanut won't send into that chat meanwhile
+    fake_bin = os.path.join(home, "bin")
+    os.makedirs(fake_bin, exist_ok=True)
+    with open(os.path.join(fake_bin, "konsole"), "w") as f:
+        f.write('#!/bin/sh\nprintf "%s\\n" "$@" > "$HOME/konsole-args"\nexec sleep 30\n')
+    os.chmod(os.path.join(fake_bin, "konsole"), 0o755)
+    os.environ["PATH"] = fake_bin + ":" + os.environ["PATH"]
+    engine.handle({"type": "continue_elsewhere"})
+    opened = rec.wait("remote")
+    assert opened["open"] and opened["session"] == attach_session and opened["name"].startswith("Peanut: "), opened
+    for _ in range(50):
+        if os.path.exists(os.path.join(home, "konsole-args")):
+            break
+        time.sleep(0.1)
+    with open(os.path.join(home, "konsole-args")) as f:
+        args = f.read().splitlines()
+    assert args[:5] == ["--separate", "--hide-menubar", "--workdir", engine.workspace, "-e"], args[:5]
+    assert args[6:10] == ["--resume", attach_session, "--remote-control", opened["name"]], args[6:10]
+    assert "--mcp-config" in args and flag(args, "--model") == engine.settings["model"], args
+    engine.handle({"type": "send", "text": "quick", "mode": "ask"})
+    blocked = rec.wait("turn_end")
+    assert not blocked["ok"] and "open on your phone" in blocked["error"], blocked
+    engine.remote[attach_session].kill()
+    closed = rec.wait("remote", where=lambda e: not e["open"])
+    assert closed["session"] == attach_session
+    rec.wait("history")  # it reloads the chat to show what happened on the phone
+    print("ok  on your phone: opens Remote Control for this chat, blocks sending until it's closed")
+
+    # 15. Signed out shows setup
     os.environ["FAKE_CLAUDE_LOGGED_OUT"] = "1"
     engine.handle({"type": "hello"})
     state = rec.wait("state")

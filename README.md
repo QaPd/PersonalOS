@@ -88,6 +88,18 @@ Under the message box, pick the model and the effort:
 The list lives in `MODEL_CHOICES` in `peanut_core.py`; it follows Claude Code's
 [model configuration page](https://code.claude.com/docs/en/model-config).
 
+Like the Claude app, Peanut can also:
+
+- **Take attachments**: the paperclip, dragging files onto the window, or pasting a picture. Pictures go to Claude
+  directly; other files by their path (dropped or pasted files are saved under `~/.local/share/peanut/attachments`).
+- **Show things in the chat**: screenshots and pictures appear inline, and what Peanut makes (web pages, little apps,
+  charts, SVG drawings, Markdown documents) opens in a preview panel next to the chat. Pages there run in a sandbox
+  that can't reach Peanut or open windows.
+- **Follow you to your phone**: **On your phone** at the top opens the chat in Claude Code with
+  [Remote Control](https://code.claude.com/docs/en/remote-control) in a terminal window. Then pick it up in the
+  Claude app (Code tab) or at claude.ai/code, where **Share** also makes a link for other people. The work
+  still runs on the PC; close that window to continue in Peanut.
+
 Peanut runs Claude Code with your own sign-in, on your own PC. That's fine for you, but if you ever share
 PeanutOS with other people, Anthropic's rules say apps built on Claude Code should use API keys unless
 Anthropic approves otherwise.
