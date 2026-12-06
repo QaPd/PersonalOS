@@ -14,5 +14,5 @@ cp -avf "/ctx/system_files"/. /
 # 2. The steps.
 bash /ctx/10-packages.sh
 bash /ctx/20-branding.sh
-bash /ctx/30-kde-defaults.sh
+bash /ctx/30-look.sh
 bash /ctx/90-initramfs.sh

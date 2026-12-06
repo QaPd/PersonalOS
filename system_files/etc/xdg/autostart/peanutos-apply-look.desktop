@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=PeanutOS look setup
+Comment=Applies the PeanutOS look to your account the first time you log in
+Exec=/usr/libexec/peanutos-apply-look
+OnlyShowIn=KDE;
+NoDisplay=true
+X-KDE-autostart-phase=2

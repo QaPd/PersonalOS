@@ -12,10 +12,14 @@ GitHub rebuilds it every day, so it keeps getting Bazzite's updates, and any upd
 | `ghcr.io/qapd/peanutos-nvidia:stable` | PCs with NVIDIA RTX graphics cards (uses NVIDIA's open driver, required for RTX 50 series) |
 | `ghcr.io/qapd/peanutos:stable` | AMD/Intel PCs and virtual machines |
 
+<img src="system_files/usr/share/plasma/look-and-feel/org.peanutos.shell.desktop/contents/previews/fullscreenpreview.jpg" alt="The PeanutOS Shell desktop" width="720">
+
 ## What's in it so far
 
-- PeanutOS name and peanut logo: About this System, start button, boot screen
-- Papirus icons
+- **PeanutOS Shell**, its own look: cream and peanut-orange colors, a floating taskbar in the middle of the screen,
+  peanut wallpaper, the DM Sans font and Papirus icons
+- PeanutOS splash screen, login screen, lock screen and boot screen
+- PeanutOS name and peanut logo: About this System, start button, the terminal's `fastfetch` and welcome text
 - Everything Bazzite already includes: Steam, graphics drivers, media codecs, automatic updates
 
 ## Try it in a virtual machine (Windows Hyper-V)
@@ -32,6 +36,18 @@ GitHub rebuilds it every day, so it keeps getting Bazzite's updates, and any upd
    ```
 
 The VM can't use your graphics card, so it'll feel slower than the real thing. That's expected.
+
+## The look
+
+New accounts start with PeanutOS Shell. An account that already exists gets it once, the next time you log in after updating:
+the taskbar is rebuilt and the colors, icons, font and wallpaper switch over.
+
+To put it back later, open **System Settings → Colors & Themes → Global Theme**, pick **PeanutOS Shell** and apply it with the desktop layout included.
+Or run:
+
+```bash
+plasma-apply-lookandfeel --apply org.peanutos.shell.desktop --resetLayout
+```
 
 ## Updates and undoing them
 
@@ -61,9 +77,11 @@ Keep `cosign.key` somewhere safe, and never commit it.
 
 | Path | What it is |
 |---|---|
-| `build_files/` | The build steps, run in order: packages, branding, KDE defaults, boot image |
-| `system_files/` | Files copied straight into PeanutOS (logos, settings) |
-| `branding/` | Logo source drawings, plus `make_logo_assets.py`, which turns them into every icon size |
+| `build_files/` | The build steps, run in order: packages, branding, look, boot image |
+| `system_files/` | Files copied straight into PeanutOS (logos, theme, settings) |
+| `system_files/usr/share/plasma/look-and-feel/org.peanutos.shell.desktop/` | The PeanutOS Shell look: defaults, taskbar layout, splash screen |
+| `system_files/usr/share/color-schemes/PeanutShell.colors` | The PeanutOS Shell colors |
+| `branding/` | Logo source drawings, plus the scripts that turn them into icons (`make_logo_assets.py`) and the wallpaper, previews and terminal logo (`make_shell_assets.py`) |
 | `.github/workflows/build.yml` | The daily build of both versions |
 | `.github/workflows/build-disk.yml` | Optional: builds a PeanutOS installer ISO when you run it by hand |
 
@@ -73,13 +91,19 @@ To regenerate the icons after changing the logo:
 python3 branding/make_logo_assets.py branding/peanutos-logo-color-source.png branding/peanutos-logo-mono-source.png . /tmp/peanut-preview
 ```
 
-(Needs Python with Pillow, NumPy and OpenCV, plus `rsvg-convert`.)
+And the wallpaper, theme previews and terminal logo:
+
+```bash
+python3 branding/make_shell_assets.py .
+```
+
+(Needs Python with Pillow, NumPy and OpenCV, plus `rsvg-convert` for the icons.)
 
 ## Plan
 
 1. Base and branding (done)
 2. Apps: Discord, Spotify, Blender, Godot, LMMS, Prism Launcher, an IDE, plus Roblox Studio and the Roblox player
-3. An original Windows-style look: theme, taskbar, wallpapers, sounds, login screen
+3. An original look: theme, taskbar, wallpaper, login and lock screens (first version done), then sounds
 4. The PeanutOS assistant, powered by Claude
 5. Trial on the real PC, then replace Windows
 
@@ -87,3 +111,5 @@ python3 branding/make_logo_assets.py branding/peanutos-logo-color-source.png bra
 
 Built from Universal Blue's [image-template](https://github.com/ublue-os/image-template) (Apache-2.0) on top of [Bazzite](https://github.com/ublue-os/bazzite).
 Icons by the [Papirus](https://github.com/PapirusDevelopmentTeam/papirus-icon-theme) project (GPL-3.0), installed from Fedora's packages.
+[DM Sans](https://github.com/googlefonts/dm-fonts) font by the DM Sans Project Authors (SIL Open Font License 1.1).
+The splash screen and color scheme follow the structure of KDE's Breeze versions.

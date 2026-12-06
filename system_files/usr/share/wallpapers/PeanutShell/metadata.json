@@ -1,0 +1,13 @@
+{
+    "KPlugin": {
+        "Authors": [
+            {
+                "Name": "PeanutOS"
+            }
+        ],
+        "Id": "PeanutShell",
+        "License": "Apache-2.0",
+        "Name": "PeanutOS Shell"
+    },
+    "KPackageStructure": "Wallpaper/Images"
+}

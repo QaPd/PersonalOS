@@ -1,0 +1,40 @@
+#!/usr/bin/bash
+#
+# Apply the PeanutOS look to an account, once per look version.
+# Runs at login (see /etc/xdg/autostart/peanutos-apply-look.desktop).
+#
+# New accounts already start with the look, so /etc/skel gives them the stamp file below.
+# Bump LOOK_VERSION (and rename the stamp in system_files/etc/skel) when the look changes enough
+# that existing accounts should get it again.
+
+LOOK_VERSION=1
+LOOK_PACKAGE=org.peanutos.shell.desktop
+STAMP="${XDG_STATE_HOME:-$HOME/.local/state}/peanutos/look-v${LOOK_VERSION}"
+
+[[ -f "${STAMP}" ]] && exit 0
+[[ "${XDG_CURRENT_DESKTOP:-}" == *KDE* ]] || exit 0
+
+shell_is_up() {
+    gdbus call --session --dest org.freedesktop.DBus --object-path /org/freedesktop/DBus \
+        --method org.freedesktop.DBus.NameHasOwner org.kde.plasmashell 2>/dev/null | grep -q true
+}
+
+# Wait for the desktop to be up (up to 2 minutes), or try again at the next login.
+for _ in $(seq 1 120); do
+    shell_is_up && break
+    sleep 1
+done
+shell_is_up || exit 0
+sleep 5
+
+# Colors, icons, fonts, splash, wallpaper and the taskbar layout.
+if ! plasma-apply-lookandfeel --apply "${LOOK_PACKAGE}" --resetLayout; then
+    echo "PeanutOS: could not apply ${LOOK_PACKAGE}" >&2
+    exit 0
+fi
+
+# Bazzite's welcome app isn't part of PeanutOS.
+rm -f "${HOME}/.config/autostart/bazzite-portal.desktop"
+
+mkdir -p "$(dirname "${STAMP}")"
+touch "${STAMP}"

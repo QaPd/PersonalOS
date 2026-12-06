@@ -1,0 +1,17 @@
+{
+    "KPackageStructure": "Plasma/LookAndFeel",
+    "KPlugin": {
+        "Authors": [
+            {
+                "Name": "PeanutOS"
+            }
+        ],
+        "Description": "PeanutOS Shell: cream and peanut orange, with a floating taskbar",
+        "Id": "org.peanutos.shell.desktop",
+        "License": "Apache-2.0",
+        "Name": "PeanutOS Shell",
+        "Website": "https://github.com/QaPd/PersonalOS"
+    },
+    "Keywords": "Desktop;Workspace;Appearance;Look and Feel;PeanutOS;",
+    "X-Plasma-APIVersion": "2"
+}
