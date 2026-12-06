@@ -23,6 +23,8 @@ GitHub rebuilds it every day, so it keeps getting Bazzite's updates, and any upd
 - PeanutOS log-out popup (shut down, restart, sleep, log out) and splash screen
 - Terminal (Konsole) in PeanutOS colors, with the peanut in `fastfetch` and PeanutOS welcome text
 - PeanutOS name and peanut logo: About this System, start button
+- **Peanut**, the built-in assistant, powered by Claude (see below)
+- The official Claude app, one click away in the start menu
 - Everything Bazzite already includes: Steam, graphics drivers, media codecs, automatic updates
 
 ## Try it in a virtual machine (Windows Hyper-V)
@@ -52,6 +54,39 @@ Or run:
 ```bash
 plasma-apply-lookandfeel --apply org.peanutos.shell.desktop --resetLayout
 ```
+
+## Peanut, the assistant
+
+Open Peanut with **Meta+C**, the Copilot key, the peanut on the taskbar, or **Peanut** in the start menu.
+Chat with it like the Claude app, and it can also do things on the PC: run commands, change files, look at
+the screen, open apps, and check for and install PeanutOS updates.
+
+The first time, Peanut walks you through two steps: installing Claude Code (Anthropic's official agent,
+downloaded from Anthropic into your home folder, where it keeps itself updated) and signing in with your
+Claude account (Pro or Max).
+
+Pick how much Peanut may do at the top of its window:
+
+| Mode | What Peanut does |
+|---|---|
+| Look | Looks around and explains, never changes anything |
+| Ask | Asks before running commands or changing files (Allow / Always allow in this chat / Don't allow) |
+| Auto | Works on its own; Claude Code's safety checks block risky actions |
+
+Peanut runs Claude Code with your own sign-in, on your own PC. That's fine for you, but if you ever share
+PeanutOS with other people, Anthropic's rules say apps built on Claude Code should use API keys unless
+Anthropic approves otherwise.
+
+## The Claude app
+
+**Claude** in the start menu installs Anthropic's official Claude app (chat, projects, Cowork and Claude Code).
+Its Linux version is a beta made for Ubuntu and Debian, so on PeanutOS it's unofficial: `peanutos-claude-app`
+downloads Anthropic's own package, checks Anthropic's signature and checksums, and unpacks it into your home
+folder. It checks for a new version once a day.
+
+Cowork runs its tasks in a small virtual machine, so it needs hardware virtualization and your account in the
+`kvm` group (the installer offers to add it). It won't work inside the Hyper-V test VM unless nested
+virtualization is turned on.
 
 ## Updates and undoing them
 
@@ -89,6 +124,9 @@ Keep `cosign.key` somewhere safe, and never commit it.
 | `system_files/usr/share/peanutos/logout/` | The log-out popup (installed over KDE's by `build_files/30-look.sh`) |
 | `system_files/usr/share/plymouth/themes/peanutos/` | The boot screen |
 | `system_files/usr/share/konsole/` | Terminal colors and profile |
+| `system_files/usr/share/peanutos/peanut/` | Peanut: window (`peanut.py`), engine (`peanut_core.py`), PeanutOS tools for Claude (`peanut_mcp.py`), interface (`ui/`) |
+| `system_files/usr/bin/peanutos-claude-app` | Installs and updates the official Claude app |
+| `tests/peanut/` | Peanut tests with a fake Claude Code: `test_engine.py`, and `ui_check.py` (headless Chrome) |
 | `branding/` | Logo source drawings, plus the scripts that turn them into icons (`make_logo_assets.py`) and the wallpaper, previews and terminal logo (`make_shell_assets.py`) |
 | `.github/workflows/build.yml` | The daily build of both versions |
 | `.github/workflows/build-disk.yml` | Optional: builds a PeanutOS installer ISO when you run it by hand |
@@ -119,7 +157,7 @@ python3 branding/make_cursors.py /tmp/bibata system_files/usr/share/icons/Peanut
 1. Base and branding (done)
 2. Apps: Discord, Spotify, Blender, Godot, LMMS, Prism Launcher, an IDE, plus Roblox Studio and the Roblox player
 3. An original look: theme, taskbar, wallpaper, cursors, boot, login, lock and log-out screens (done), then sounds
-4. The PeanutOS assistant, powered by Claude
+4. Peanut, the PeanutOS assistant, powered by Claude (first version done)
 5. Trial on the real PC, then replace Windows
 
 ## Credits
@@ -128,4 +166,5 @@ Built from Universal Blue's [image-template](https://github.com/ublue-os/image-t
 Icons by the [Papirus](https://github.com/PapirusDevelopmentTeam/papirus-icon-theme) project (GPL-3.0), installed from Fedora's packages.
 [DM Sans](https://github.com/googlefonts/dm-fonts) font by the DM Sans Project Authors (SIL Open Font License 1.1).
 Cursors drawn by Abdulkaiz Khatri for [Bibata](https://github.com/ful1e5/Bibata_Cursor) (GPL-3.0), recolored for PeanutOS.
+Peanut's window uses [marked](https://github.com/markedjs/marked) (MIT) and [DOMPurify](https://github.com/cure53/DOMPurify) (Apache-2.0 or MPL-2.0).
 The splash screen, color scheme and log-out popup are built on KDE Plasma's Breeze versions (GPL-2.0-or-later).

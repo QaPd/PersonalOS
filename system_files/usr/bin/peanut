@@ -1,0 +1,3 @@
+#!/usr/bin/bash
+# Peanut, the PeanutOS assistant. Opens its window (or brings it to the front).
+exec /usr/bin/python3 /usr/share/peanutos/peanut/peanut.py "$@"

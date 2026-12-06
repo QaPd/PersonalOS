@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=Peanut
+GenericName=Assistant
+Comment=Your PeanutOS assistant, powered by Claude
+Exec=peanut
+Icon=org.peanutos.Peanut
+Terminal=false
+Categories=Utility;
+Keywords=assistant;ai;claude;help;chat;ask;
+StartupNotify=true
+StartupWMClass=org.peanutos.Peanut
+X-KDE-Shortcuts=Meta+C,Meta+Shift+F23

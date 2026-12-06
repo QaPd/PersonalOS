@@ -1,0 +1,112 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' file:; style-src 'self' file: 'unsafe-inline'; img-src 'self' file: data:; font-src 'self' file:; base-uri 'none'; form-action 'none'">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Peanut</title>
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<div class="app" id="app">
+  <aside class="sidebar" id="sidebar">
+    <div class="brand">
+      <img src="peanut.png" alt="" width="28" height="28">
+      <span>Peanut</span>
+    </div>
+    <button class="new-chat" id="new-chat" type="button">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+      New chat
+    </button>
+    <div class="list-label">Recent</div>
+    <nav class="chat-list" id="chat-list" aria-label="Recent chats"></nav>
+    <div class="account" id="account">
+      <div class="plan" id="plan"></div>
+      <label class="model">
+        <span>Model</span>
+        <select id="model">
+          <option value="">Default</option>
+          <option value="opus">Opus</option>
+          <option value="sonnet">Sonnet</option>
+          <option value="haiku">Haiku</option>
+        </select>
+      </label>
+      <button class="link-button" id="claude-app" type="button">Open the Claude app</button>
+    </div>
+  </aside>
+
+  <main class="main">
+    <header class="topbar">
+      <div class="chat-title" id="chat-title">New chat</div>
+      <div class="modes" id="modes" role="radiogroup" aria-label="What Peanut may do">
+        <button type="button" role="radio" data-mode="look" title="Peanut looks and explains, but doesn't change anything">Look</button>
+        <button type="button" role="radio" data-mode="ask" title="Peanut asks before running commands or changing files">Ask</button>
+        <button type="button" role="radio" data-mode="auto" title="Peanut works on its own; Claude's safety checks block risky actions">Auto</button>
+      </div>
+    </header>
+
+    <section class="setup" id="setup" hidden>
+      <img class="setup-logo" src="peanut.png" alt="" width="72" height="72">
+      <h1>Hi, I'm Peanut.</h1>
+      <p class="lede">I run on Claude. Two quick steps and I'm ready to help with your PC.</p>
+      <ol class="steps">
+        <li class="step" id="step-install">
+          <div class="step-text">
+            <strong>Install Claude Code</strong>
+            <span>Anthropic's agent that lets me run commands and change files. It installs into your home folder and keeps itself up to date.</span>
+          </div>
+          <button type="button" class="primary" data-setup="install_claude_code">Install</button>
+          <span class="done" aria-label="Done">Done</span>
+        </li>
+        <li class="step" id="step-signin">
+          <div class="step-text">
+            <strong>Sign in with your Claude account</strong>
+            <span>Uses your Claude Pro or Max plan. A browser window opens to sign in.</span>
+          </div>
+          <button type="button" class="primary" data-setup="sign_in">Sign in</button>
+          <span class="done" aria-label="Done">Done</span>
+        </li>
+      </ol>
+      <div class="extra" id="step-app">
+        <div class="step-text">
+          <strong>Also want the Claude app?</strong>
+          <span>Anthropic's official app for chat, projects and Cowork. Its Linux version is a beta made for Ubuntu, so on PeanutOS it's unofficial.</span>
+        </div>
+        <button type="button" data-setup="install_claude_app">Install the Claude app</button>
+        <span class="done">Installed</span>
+      </div>
+      <p class="hint">Setup runs in a terminal window so you can see what happens. Peanut checks again on its own.</p>
+    </section>
+
+    <section class="messages" id="messages" aria-live="polite">
+      <div class="welcome" id="welcome">
+        <img src="peanut.png" alt="" width="64" height="64">
+        <h1>What can I do for you?</h1>
+        <div class="suggestions" id="suggestions">
+          <button type="button">Is PeanutOS up to date?</button>
+          <button type="button">What's taking up space in my home folder?</button>
+          <button type="button">Help me set up Roblox Studio</button>
+          <button type="button">Look at my screen and tell me what's open</button>
+        </div>
+      </div>
+    </section>
+
+    <footer class="composer">
+      <div class="composer-box" id="composer-box">
+        <textarea id="input" rows="1" placeholder="Ask Peanut anything" aria-label="Message"></textarea>
+        <button class="send" id="send" type="button" aria-label="Send">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M6 11l6-6 6 6"/></svg>
+        </button>
+        <button class="stop" id="stop" type="button" aria-label="Stop" hidden>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="2"/></svg>
+        </button>
+      </div>
+      <div class="hint-row"><span id="mode-hint"></span></div>
+    </footer>
+  </main>
+</div>
+<script src="vendor/marked.min.js"></script>
+<script src="vendor/purify.min.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

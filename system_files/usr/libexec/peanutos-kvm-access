@@ -1,0 +1,16 @@
+#!/usr/bin/bash
+# Let an account run Cowork's virtual machine (the Claude app's agent mode): add it to the kvm group.
+# Runs as root through pkexec: pkexec /usr/libexec/peanutos-kvm-access <user>
+set -euo pipefail
+user="${1:-}"
+if [[ ! "${user}" =~ ^[a-z_][a-z0-9_.-]*$ ]] || ! id "${user}" >/dev/null 2>&1; then
+    echo "Usage: peanutos-kvm-access <user>" >&2
+    exit 2
+fi
+# Atomic Fedora keeps system groups in /usr/lib/group; usermod only edits /etc/group.
+if ! grep -q '^kvm:' /etc/group && grep -q '^kvm:' /usr/lib/group; then
+    grep '^kvm:' /usr/lib/group >>/etc/group
+fi
+usermod -aG kvm "${user}"
+modprobe vhost_vsock 2>/dev/null || true
+echo "Added ${user} to the kvm group."

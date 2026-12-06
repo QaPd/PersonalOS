@@ -19,6 +19,7 @@ kickoff.writeConfig("global", "Alt+F1");
 var tasks = panel.addWidget("org.kde.plasma.icontasks");
 tasks.currentConfigGroup = ["General"];
 tasks.writeConfig("launchers", [
+    "applications:org.peanutos.Peanut.desktop",
     "applications:org.kde.dolphin.desktop",
     "preferred://browser",
     "applications:steam.desktop",

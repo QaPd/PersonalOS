@@ -1,0 +1,9 @@
+[Unit]
+Description=Update the Claude app (PeanutOS)
+ConditionPathExists=%h/.local/share/peanutos/claude-app/current
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/peanutos-claude-app update --quiet
+Nice=10

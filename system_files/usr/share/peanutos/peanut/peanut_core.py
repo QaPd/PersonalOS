@@ -1,0 +1,766 @@
+"""Peanut's engine: runs Claude Code for each message and turns its output into events for the window.
+
+The window (peanut.py) sends it plain dicts through handle(), and gets events back through the emit
+callback. Nothing here touches GTK, so it can be tested on its own (see tests/ in the repository).
+
+How a turn runs
+  claude -p --output-format stream-json ... [--resume <session>]   (one process per message)
+  Claude Code asks for permission through the PeanutOS MCP server's `approve` tool, which reaches
+  this process over a private Unix socket. Look/Ask/Auto map to Claude Code's plan/default/auto modes.
+"""
+
+import glob
+import json
+import os
+import queue
+import re
+import shutil
+import signal
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import uuid
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+SYSTEM_PROMPT = os.path.join(HERE, "system-prompt.md")
+MCP_SERVER = os.path.join(HERE, "peanut_mcp.py")
+CLAUDE_APP_TOOL = "/usr/bin/peanutos-claude-app"
+CLAUDE_INSTALL_URL = "https://claude.ai/install.sh"
+
+MODES = {"look": "plan", "ask": "default", "auto": "auto"}
+MODELS = ("", "opus", "sonnet", "haiku")
+PRE_ALLOWED = "mcp__peanutos__screenshot,mcp__peanutos__peanutos_status,mcp__peanutos__open_app"
+RISKY = re.compile(
+    r"(^|[\s;&|(])(sudo|pkexec|rm|dd|mkfs\S*|shred|wipefs|chmod\s+-R|chown|systemctl|rpm-ostree|bootc|"
+    r"flatpak\s+(uninstall|remove)|git\s+push\s+.*--force|kill(all)?)\b|>\s*/dev/|\|\s*(ba)?sh\b"
+)
+
+
+def data_home():
+    return os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share")
+
+
+def find_claude():
+    local = os.path.expanduser("~/.local/bin/claude")
+    if os.access(local, os.X_OK):
+        return local
+    return shutil.which("claude")
+
+
+def short(value, limit=140):
+    value = " ".join(str(value or "").split())
+    return value if len(value) <= limit else value[: limit - 1] + "…"
+
+
+def nice_path(path):
+    path = str(path or "")
+    home = os.path.expanduser("~")
+    return "~" + path[len(home):] if path == home or path.startswith(home + "/") else path
+
+
+def result_text(content, limit=4000):
+    if isinstance(content, str):
+        out = content
+    elif isinstance(content, list):
+        parts = []
+        for block in content:
+            if isinstance(block, dict):
+                if block.get("type") == "text":
+                    parts.append(block.get("text", ""))
+                elif block.get("type") == "image":
+                    parts.append("[picture]")
+        out = "\n".join(parts)
+    else:
+        out = ""
+    return out if len(out) <= limit else out[:limit] + "\n…"
+
+
+def describe_tool(name, args):
+    """What Peanut did, in plain words: (title, detail)."""
+    args = args if isinstance(args, dict) else {}
+    if name == "Bash":
+        return short(args.get("description") or "Ran a command", 120), str(args.get("command", ""))
+    if name == "Read":
+        return f"Read {nice_path(args.get('file_path'))}", ""
+    if name == "Write":
+        return f"Wrote {nice_path(args.get('file_path'))}", short(args.get("content", ""), 800)
+    if name in ("Edit", "MultiEdit", "NotebookEdit"):
+        target = args.get("file_path") or args.get("notebook_path")
+        old, new = args.get("old_string"), args.get("new_string")
+        detail = f"- {short(old, 300)}\n+ {short(new, 300)}" if old is not None and new is not None else ""
+        return f"Edited {nice_path(target)}", detail
+    if name == "Glob":
+        return f"Looked for {short(args.get('pattern'), 80)}", nice_path(args.get("path", ""))
+    if name == "Grep":
+        return f"Searched files for “{short(args.get('pattern'), 60)}”", nice_path(args.get("path", ""))
+    if name == "WebSearch":
+        return f"Searched the web for “{short(args.get('query'), 80)}”", ""
+    if name == "WebFetch":
+        return f"Read {short(args.get('url'), 90)}", ""
+    if name in ("TodoWrite", "TaskCreate", "TaskUpdate", "TaskList"):
+        return "Updated its to-do list", ""
+    if name in ("Task", "Agent"):
+        return f"Started a helper: {short(args.get('description') or args.get('prompt'), 80)}", ""
+    if name == "ExitPlanMode":
+        return "Peanut has a plan", str(args.get("plan", ""))
+    if name.startswith("mcp__peanutos__"):
+        tool = name.split("__", 2)[2]
+        if tool == "screenshot":
+            return "Looked at your screen", ""
+        if tool == "peanutos_status":
+            return "Checked PeanutOS", ""
+        if tool == "open_app":
+            return f"Opened {short(args.get('target'), 80)}", ""
+        if tool == "peanutos_update":
+            return ("Checked for a PeanutOS update" if args.get("action") != "install" else "Downloaded the PeanutOS update"), ""
+    if name.startswith("mcp__"):
+        parts = name.split("__", 2)
+        server, tool = (parts[1], parts[2]) if len(parts) == 3 else ("", name)
+        return f"Used {tool.replace('_', ' ')}" + (f" ({server})" if server else ""), short(json.dumps(args), 800)
+    return f"Used {name}", short(json.dumps(args), 800)
+
+
+def describe_request(name, args):
+    """What Peanut wants to do, for the approval card: (title, detail, risky)."""
+    args = args if isinstance(args, dict) else {}
+    if name == "Bash":
+        command = str(args.get("command", ""))
+        return short(args.get("description") or "Run a command", 120), command, bool(RISKY.search(command))
+    if name == "Write":
+        return f"Create or replace {nice_path(args.get('file_path'))}", short(args.get("content", ""), 800), False
+    if name in ("Edit", "MultiEdit", "NotebookEdit"):
+        return f"Change {nice_path(args.get('file_path') or args.get('notebook_path'))}", describe_tool(name, args)[1], False
+    if name == "WebFetch":
+        return "Open a web page", str(args.get("url", "")), False
+    if name == "WebSearch":
+        return "Search the web", str(args.get("query", "")), False
+    if name == "ExitPlanMode":
+        return "Peanut has a plan. Go ahead?", str(args.get("plan", "")), False
+    if name == "mcp__peanutos__peanutos_update":
+        if args.get("action") == "install":
+            return "Download the new PeanutOS (asks for your password)", "", True
+        return "Check for a PeanutOS update", "", False
+    if name.startswith("mcp__"):
+        parts = name.split("__", 2)
+        tool = parts[2] if len(parts) == 3 else name
+        return f"Use {tool.replace('_', ' ')} ({parts[1] if len(parts) == 3 else 'connector'})", short(json.dumps(args), 800), False
+    return f"Use {name}", short(json.dumps(args), 800), False
+
+
+def approval_key(name, args):
+    """What "always allow in this chat" covers: a tool, or for commands the program being run."""
+    if name == "Bash" and isinstance(args, dict):
+        words = str(args.get("command", "")).split()
+        return f"Bash:{words[0] if words else ''}"
+    return name
+
+
+def plan_label(info):
+    for key in ("subscriptionType", "subscription", "plan", "planName"):
+        value = info.get(key)
+        if isinstance(value, str) and value:
+            return value.replace("_", " ").title() + " plan"
+    method = info.get("authMethod", "")
+    return {"claude.ai": "Claude account", "api_key": "API key", "oauth_token": "Claude account"}.get(method, "")
+
+
+def transcript_path(session_id):
+    if not re.fullmatch(r"[0-9A-Za-z_-]{8,80}", session_id or ""):
+        return None
+    base = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~/.claude")
+    matches = glob.glob(os.path.join(base, "projects", "*", session_id + ".jsonl"))
+    return max(matches, key=os.path.getmtime) if matches else None
+
+
+def load_transcript(session_id, limit=400):
+    path = transcript_path(session_id)
+    items, tools = [], {}
+    if not path:
+        return items
+    with open(path, encoding="utf-8", errors="replace") as f:
+        for line in f:
+            try:
+                entry = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(entry, dict) or entry.get("isSidechain") or entry.get("isMeta"):
+                continue
+            kind = entry.get("type")
+            content = (entry.get("message") or {}).get("content")
+            if kind == "user":
+                if isinstance(content, str):
+                    if content.strip() and not content.lstrip().startswith("<"):
+                        items.append({"kind": "user", "text": content})
+                    continue
+                if not isinstance(content, list):
+                    continue
+                texts = [
+                    b.get("text", "") for b in content
+                    if isinstance(b, dict) and b.get("type") == "text" and not b.get("text", "").lstrip().startswith("<")
+                ]
+                if any(t.strip() for t in texts):
+                    items.append({"kind": "user", "text": "\n".join(texts)})
+                for b in content:
+                    if isinstance(b, dict) and b.get("type") == "tool_result" and b.get("tool_use_id") in tools:
+                        card = tools[b["tool_use_id"]]
+                        card["ok"] = not b.get("is_error")
+                        card["output"] = result_text(b.get("content"), 2000)
+            elif kind == "assistant" and isinstance(content, list):
+                for b in content:
+                    if not isinstance(b, dict):
+                        continue
+                    if b.get("type") == "text" and b.get("text", "").strip():
+                        if items and items[-1]["kind"] == "assistant":
+                            items[-1]["text"] += "\n\n" + b["text"]
+                        else:
+                            items.append({"kind": "assistant", "text": b["text"]})
+                    elif b.get("type") == "tool_use":
+                        title, detail = describe_tool(b.get("name", ""), b.get("input"))
+                        card = {"kind": "tool", "id": b.get("id"), "title": title, "detail": detail, "ok": True, "output": ""}
+                        tools[b.get("id")] = card
+                        items.append(card)
+    return items[-limit:]
+
+
+class Peanut:
+    def __init__(self, emit):
+        self.emit = emit
+        self.dir = os.path.join(data_home(), "peanut")
+        self.workspace = os.path.join(self.dir, "workspace")
+        os.makedirs(self.workspace, exist_ok=True)
+        self.settings_path = os.path.join(self.dir, "settings.json")
+        self.index_path = os.path.join(self.dir, "conversations.json")
+        self.settings = {"mode": "ask", "model": ""}
+        self.settings.update(self._load(self.settings_path, {}))
+        if self.settings.get("mode") not in MODES:
+            self.settings["mode"] = "ask"
+        self.conversations = [c for c in self._load(self.index_path, []) if isinstance(c, dict) and c.get("id")]
+        self.current = None
+        self.proc = None
+        self.turn = None
+        self.lock = threading.RLock()
+        self.pending = {}
+        self.always = {}
+        self.inbox = queue.Queue()
+        threading.Thread(target=self._worker, daemon=True).start()
+        self._start_socket()
+
+    # --- storage ---------------------------------------------------------------------------
+
+    @staticmethod
+    def _load(path, default):
+        try:
+            with open(path, encoding="utf-8") as f:
+                return json.load(f)
+        except (OSError, ValueError):
+            return default
+
+    @staticmethod
+    def _save(path, value):
+        tmp = path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(value, f, indent=1)
+        os.replace(tmp, path)
+
+    def _remember(self, session_id, first_text, replaced=None):
+        with self.lock:
+            entry = next((c for c in self.conversations if c["id"] in (session_id, replaced)), None)
+            if entry is None:
+                entry = {"id": session_id, "title": short(first_text, 60) or "New chat"}
+                self.conversations.insert(0, entry)
+            entry["id"] = session_id
+            entry["updated"] = time.time()
+            self.conversations.sort(key=lambda c: c.get("updated", 0), reverse=True)
+            self.conversations = self.conversations[:200]
+            self._save(self.index_path, self.conversations)
+
+    # --- messages from the window ------------------------------------------------------------
+
+    def handle(self, msg):
+        if not isinstance(msg, dict):
+            return
+        if msg.get("type") == "approval_reply":
+            self._approval_reply(msg)
+        elif msg.get("type") == "stop":
+            self.stop()
+        else:
+            self.inbox.put(msg)
+
+    def _worker(self):
+        while True:
+            msg = self.inbox.get()
+            try:
+                self._dispatch(msg)
+            except Exception as exc:
+                self.emit({"type": "notice", "level": "error", "text": f"Peanut hit a problem: {exc}"})
+
+    def _dispatch(self, msg):
+        kind = msg.get("type")
+        if kind == "hello":
+            self.emit(self.state_event())
+        elif kind == "send":
+            self.send(str(msg.get("text", "")), msg.get("mode"))
+        elif kind == "new_chat":
+            if self._idle():
+                self.current = None
+                self.emit({"type": "history", "id": None, "title": "New chat", "items": []})
+        elif kind == "open_chat":
+            self.open_chat(str(msg.get("id", "")))
+        elif kind == "delete_chat":
+            self.delete_chat(str(msg.get("id", "")))
+        elif kind == "set_mode" and msg.get("mode") in MODES:
+            self.settings["mode"] = msg["mode"]
+            self._save(self.settings_path, self.settings)
+        elif kind == "set_model" and msg.get("model", "") in MODELS:
+            self.settings["model"] = msg.get("model", "")
+            self._save(self.settings_path, self.settings)
+        elif kind == "setup":
+            self.setup_action(str(msg.get("action", "")))
+        elif kind == "open_link":
+            url = str(msg.get("url", ""))
+            if re.match(r"^https?://", url):
+                subprocess.Popen(["xdg-open", url], start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+    def _idle(self):
+        if self.proc:
+            self.emit({"type": "notice", "level": "info", "text": "Peanut is still working. Stop it first, or wait a moment."})
+            return False
+        return True
+
+    # --- setup ---------------------------------------------------------------------------------
+
+    def setup_state(self):
+        claude = find_claude()
+        state = {"installed": bool(claude), "signed_in": False, "plan": "", "email": "", "claude_app": False}
+        app_dir = os.path.join(data_home(), "peanutos", "claude-app", "current")
+        state["claude_app"] = os.path.exists(app_dir)
+        state["claude_app_available"] = os.path.exists(CLAUDE_APP_TOOL)
+        if claude:
+            try:
+                proc = subprocess.run([claude, "auth", "status"], capture_output=True, text=True, timeout=30)
+                info = {}
+                if proc.stdout.strip().startswith("{"):
+                    info = json.loads(proc.stdout)
+                state["signed_in"] = proc.returncode == 0 and info.get("authMethod", "x") != "none"
+                state["plan"] = plan_label(info)
+                state["email"] = str(info.get("email") or info.get("emailAddress") or "")
+            except (OSError, subprocess.TimeoutExpired, ValueError):
+                pass
+        return state
+
+    def state_event(self):
+        with self.lock:
+            conversations = list(self.conversations)
+        return {
+            "type": "state",
+            "setup": self.setup_state(),
+            "settings": dict(self.settings),
+            "conversations": conversations,
+            "current": self.current,
+            "running": bool(self.proc),
+        }
+
+    def run_in_terminal(self, script):
+        if shutil.which("konsole"):
+            cmd = ["konsole", "--hide-menubar", "-e", "bash", "-lc", script]
+        elif shutil.which("xdg-terminal-exec"):
+            cmd = ["xdg-terminal-exec", "bash", "-lc", script]
+        else:
+            self.emit({"type": "notice", "level": "error", "text": "Couldn't find a terminal app to run the setup in."})
+            return
+        subprocess.Popen(cmd, start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+    def setup_action(self, action):
+        done = 'echo; echo "All done. You can close this window and go back to Peanut."; read -r -p "Press Enter to close. " _'
+        if action == "install_claude_code":
+            self.run_in_terminal(
+                'echo "Installing Claude Code, Anthropic\'s official agent (it keeps itself updated)…"; echo; '
+                f"curl -fsSL {CLAUDE_INSTALL_URL} | bash; {done}"
+            )
+        elif action == "sign_in":
+            claude = find_claude() or "claude"
+            self.run_in_terminal(
+                'echo "Sign in with your Claude account. A browser window opens; come back here when it says you are signed in."; echo; '
+                f"'{claude}' auth login; {done}"
+            )
+        elif action == "install_claude_app":
+            self.run_in_terminal(f"{CLAUDE_APP_TOOL} install; {done}")
+        elif action == "open_claude_app":
+            subprocess.Popen([CLAUDE_APP_TOOL, "open"], start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.emit(self.state_event())
+
+    # --- chats ------------------------------------------------------------------------------------
+
+    def open_chat(self, conv_id):
+        if not self._idle():
+            return
+        entry = next((c for c in self.conversations if c["id"] == conv_id), None)
+        if not entry:
+            return
+        self.current = conv_id
+        self.emit({"type": "history", "id": conv_id, "title": entry.get("title", ""), "items": load_transcript(conv_id)})
+
+    def delete_chat(self, conv_id):
+        if not self._idle():
+            return
+        with self.lock:
+            self.conversations = [c for c in self.conversations if c["id"] != conv_id]
+            self._save(self.index_path, self.conversations)
+        path = transcript_path(conv_id)
+        if path:
+            try:
+                os.remove(path)
+            except OSError:
+                pass
+        if self.current == conv_id:
+            self.current = None
+            self.emit({"type": "history", "id": None, "title": "New chat", "items": []})
+        self.emit({"type": "conversations", "conversations": list(self.conversations), "current": self.current})
+
+    # --- running a turn ------------------------------------------------------------------------------
+
+    def claude_args(self, claude, mode, session):
+        mcp = {
+            "mcpServers": {
+                "peanutos": {
+                    "type": "stdio",
+                    "command": sys.executable or "/usr/bin/python3",
+                    "args": [MCP_SERVER],
+                    "env": {"PEANUT_SOCKET": self.socket_path},
+                }
+            }
+        }
+        args = [
+            claude, "-p",
+            "--output-format", "stream-json", "--verbose", "--include-partial-messages",
+            "--input-format", "stream-json",
+            "--permission-mode", MODES[mode],
+            "--permission-prompt-tool", "mcp__peanutos__approve",
+            "--mcp-config", json.dumps(mcp),
+            "--allowedTools", PRE_ALLOWED,
+            "--add-dir", os.path.expanduser("~"),
+        ]
+        if os.path.exists(SYSTEM_PROMPT):
+            args += ["--append-system-prompt-file", SYSTEM_PROMPT]
+        if self.settings.get("model"):
+            args += ["--model", self.settings["model"]]
+        if session:
+            args += ["--resume", session]
+        return args
+
+    def claude_env(self):
+        env = dict(os.environ)
+        local_bin = os.path.expanduser("~/.local/bin")
+        if local_bin not in env.get("PATH", "").split(":"):
+            env["PATH"] = local_bin + ":" + env.get("PATH", "/usr/bin:/bin")
+        env["MCP_TOOL_TIMEOUT"] = "3600000"  # approvals and updates can take a while
+        env.setdefault("MCP_TIMEOUT", "30000")
+        return env
+
+    def send(self, text, mode=None):
+        text = text.strip()
+        if not text:
+            return
+        with self.lock:
+            if self.proc:
+                self.emit({"type": "notice", "level": "info", "text": "Peanut is still working on your last message."})
+                return
+            claude = find_claude()
+            if not claude:
+                self.emit(self.state_event())
+                return
+            if mode in MODES and mode != self.settings["mode"]:
+                self.settings["mode"] = mode
+                self._save(self.settings_path, self.settings)
+            mode = self.settings["mode"]
+            turn = {
+                "id": uuid.uuid4().hex, "mode": mode, "text": text,
+                "session": self.current, "started_session": self.current,
+                "conv_key": self.current or "new-" + uuid.uuid4().hex,
+                "counter": 0, "streamed": False, "stderr": [], "result": None, "stopped": False,
+            }
+            try:
+                proc = subprocess.Popen(
+                    self.claude_args(claude, mode, self.current), cwd=self.workspace, env=self.claude_env(),
+                    stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True,
+                )
+            except OSError as exc:
+                self.emit({"type": "turn_end", "turn": turn["id"], "ok": False, "error": f"Couldn't start Claude Code: {exc}"})
+                return
+            self.proc, self.turn = proc, turn
+        message = {"type": "user", "message": {"role": "user", "content": [{"type": "text", "text": text}]}}
+        try:
+            proc.stdin.write((json.dumps(message) + "\n").encode())
+            proc.stdin.close()
+        except OSError:
+            pass
+        self.emit({"type": "turn_start", "turn": turn["id"], "mode": mode})
+        threading.Thread(target=self._read_stderr, args=(proc, turn), daemon=True).start()
+        threading.Thread(target=self._read_stdout, args=(proc, turn), daemon=True).start()
+
+    def _read_stderr(self, proc, turn):
+        for raw in proc.stderr:
+            line = raw.decode(errors="replace").rstrip()
+            if line:
+                turn["stderr"] = (turn["stderr"] + [line])[-30:]
+
+    def _read_stdout(self, proc, turn):
+        for raw in proc.stdout:
+            try:
+                msg = json.loads(raw)
+            except ValueError:
+                continue
+            if isinstance(msg, dict):
+                try:
+                    self._on_message(msg, turn)
+                except Exception as exc:
+                    self.emit({"type": "notice", "level": "error", "text": f"Couldn't read part of Claude's answer: {exc}"})
+        code = proc.wait()
+        self._finish(turn, code)
+
+    def _adopt_session(self, turn, session_id):
+        if not session_id or turn["session"] == session_id:
+            return
+        with self.lock:
+            turn["session"] = session_id
+            if self.turn is turn:
+                self.current = session_id
+            if turn["conv_key"] in self.always:
+                self.always[session_id] = self.always.pop(turn["conv_key"])
+            turn["conv_key"] = session_id
+
+    def _on_message(self, msg, turn):
+        kind = msg.get("type")
+        tid = turn["id"]
+        if kind == "system":
+            sub = msg.get("subtype")
+            if sub == "init":
+                self._adopt_session(turn, msg.get("session_id"))
+                self.emit({"type": "model", "model": str(msg.get("model", ""))})
+            elif sub == "api_retry":
+                reason = {
+                    "rate_limit": "You're near a usage limit, or Claude is busy",
+                    "overloaded": "Claude is very busy right now",
+                    "authentication_failed": "Peanut couldn't sign in to your Claude account",
+                }.get(msg.get("error"), "Claude didn't answer")
+                wait = round((msg.get("retry_delay_ms") or 0) / 1000)
+                self.emit({"type": "notice", "level": "warn", "text": f"{reason}. Trying again in {wait} s…"})
+            return
+        if kind == "stream_event":
+            if msg.get("parent_tool_use_id"):
+                return
+            event = msg.get("event") or {}
+            etype = event.get("type")
+            if etype == "message_start":
+                turn["counter"] += 1
+                turn["streamed"] = True
+            elif etype == "content_block_start":
+                block = event.get("content_block") or {}
+                if block.get("type") == "text":
+                    self.emit({"type": "text_start", "turn": tid, "seg": f"{turn['counter']}:{event.get('index', 0)}"})
+                elif block.get("type") == "tool_use":
+                    self.emit({"type": "tool_start", "turn": tid, "id": block.get("id"), "title": "Working…", "detail": "", "pending": True})
+                elif block.get("type") == "thinking":
+                    self.emit({"type": "thinking", "turn": tid})
+            elif etype == "content_block_delta":
+                delta = event.get("delta") or {}
+                if delta.get("type") == "text_delta" and delta.get("text"):
+                    self.emit({"type": "text_delta", "turn": tid, "seg": f"{turn['counter']}:{event.get('index', 0)}", "text": delta["text"]})
+            return
+        if kind == "assistant":
+            parent = msg.get("parent_tool_use_id")
+            if not parent and not turn["streamed"]:
+                turn["counter"] += 1
+            content = (msg.get("message") or {}).get("content") or []
+            for index, block in enumerate(content):
+                if not isinstance(block, dict):
+                    continue
+                if block.get("type") == "text" and not parent:
+                    self.emit({"type": "text_final", "turn": tid, "seg": f"{turn['counter']}:{index}", "text": block.get("text", "")})
+                elif block.get("type") == "tool_use":
+                    title, detail = describe_tool(block.get("name", ""), block.get("input"))
+                    self.emit({"type": "tool_start", "turn": tid, "id": block.get("id"), "title": title, "detail": detail, "sub": bool(parent)})
+            if not parent:
+                turn["streamed"] = False
+            return
+        if kind == "user":
+            content = (msg.get("message") or {}).get("content")
+            if isinstance(content, list):
+                for block in content:
+                    if isinstance(block, dict) and block.get("type") == "tool_result":
+                        self.emit({
+                            "type": "tool_end", "turn": tid, "id": block.get("tool_use_id"),
+                            "ok": not block.get("is_error"), "output": result_text(block.get("content")),
+                        })
+            return
+        if kind == "result":
+            turn["result"] = msg
+            self._adopt_session(turn, msg.get("session_id"))
+
+    def _finish(self, turn, code):
+        result = turn.get("result") or {}
+        ok = code == 0 and not result.get("is_error") and result.get("subtype", "success") == "success"
+        error = None
+        if turn["stopped"]:
+            ok, error = False, "Stopped."
+        elif not ok:
+            text = result.get("result") if isinstance(result.get("result"), str) else ""
+            error = text or "\n".join(turn["stderr"][-4:]) or f"Claude Code stopped unexpectedly (exit {code})."
+            low = error.lower()
+            if "/login" in low or "not logged in" in low or "authenticat" in low or "invalid api key" in low:
+                error = "Peanut isn't signed in to your Claude account. Open Setup and sign in."
+        if turn["session"]:
+            self._remember(turn["session"], turn["text"], replaced=turn["started_session"])
+        with self.lock:
+            if self.turn is turn:
+                self.proc, self.turn = None, None
+        self._release_approvals()
+        self.emit({"type": "turn_end", "turn": turn["id"], "ok": ok, "error": error, "session": turn["session"]})
+        with self.lock:
+            conversations = list(self.conversations)
+        self.emit({"type": "conversations", "conversations": conversations, "current": self.current})
+
+    def stop(self):
+        with self.lock:
+            proc, turn = self.proc, self.turn
+        if not proc:
+            return
+        turn["stopped"] = True
+        self._release_approvals()
+        try:
+            proc.send_signal(signal.SIGINT)
+        except ProcessLookupError:
+            return
+        threading.Thread(target=self._reap, args=(proc,), daemon=True).start()
+
+    @staticmethod
+    def _reap(proc):
+        try:
+            proc.wait(timeout=8)
+        except subprocess.TimeoutExpired:
+            proc.terminate()
+            try:
+                proc.wait(timeout=4)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+
+    def shutdown(self):
+        self.stop()
+        try:
+            self.server.close()
+            os.unlink(self.socket_path)
+        except OSError:
+            pass
+
+    # --- approvals ---------------------------------------------------------------------------------
+
+    def _start_socket(self):
+        runtime = os.environ.get("XDG_RUNTIME_DIR") or tempfile.gettempdir()
+        folder = os.path.join(runtime, "peanut")
+        os.makedirs(folder, mode=0o700, exist_ok=True)
+        self.socket_path = os.path.join(folder, f"approve-{os.getpid()}.sock")
+        try:
+            os.unlink(self.socket_path)
+        except FileNotFoundError:
+            pass
+        self.server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        old_umask = os.umask(0o177)
+        try:
+            self.server.bind(self.socket_path)
+        finally:
+            os.umask(old_umask)
+        self.server.listen(16)
+        threading.Thread(target=self._accept_loop, daemon=True).start()
+
+    def _accept_loop(self):
+        while True:
+            try:
+                conn, _ = self.server.accept()
+            except OSError:
+                return
+            threading.Thread(target=self._serve_approval, args=(conn,), daemon=True).start()
+
+    def _serve_approval(self, conn):
+        with conn:
+            buf = b""
+            while not buf.endswith(b"\n"):
+                chunk = conn.recv(65536)
+                if not chunk or len(buf) > 8_000_000:
+                    return
+                buf += chunk
+            try:
+                request = json.loads(buf.decode())
+            except ValueError:
+                return
+            answer = self.decide(request if isinstance(request, dict) else {})
+            try:
+                conn.sendall((json.dumps(answer) + "\n").encode())
+            except OSError:
+                pass
+
+    def decide(self, request):
+        name = str(request.get("tool_name", ""))
+        args = request.get("input") if isinstance(request.get("input"), dict) else {}
+        with self.lock:
+            turn = self.turn
+        if turn is None or turn["stopped"]:
+            return {"behavior": "deny", "message": "The user stopped this."}
+        title, detail, risky = describe_request(name, args)
+        if turn["mode"] == "look" and name != "ExitPlanMode":
+            self.emit({"type": "notice", "level": "info", "text": f"Look mode kept Peanut from doing this: {title}"})
+            return {
+                "behavior": "deny",
+                "message": "Peanut is in Look mode: you can look and explain, but not change anything. "
+                "Tell the user what you would do. They can switch to Ask or Auto mode to let you do it.",
+            }
+        key = approval_key(name, args)
+        if key in self.always.get(turn["conv_key"], set()):
+            return {"behavior": "allow"}
+        approval_id = uuid.uuid4().hex
+        waiter = {"event": threading.Event(), "answer": None, "key": key, "conv": turn["conv_key"], "plan": name == "ExitPlanMode"}
+        with self.lock:
+            self.pending[approval_id] = waiter
+        self.emit({
+            "type": "approval", "turn": turn["id"], "id": approval_id, "title": title, "detail": detail,
+            "risky": risky, "plan": name == "ExitPlanMode", "always": name != "ExitPlanMode",
+        })
+        waiter["event"].wait()
+        with self.lock:
+            self.pending.pop(approval_id, None)
+        return waiter["answer"] or {"behavior": "deny", "message": "The user stopped this."}
+
+    def _approval_reply(self, msg):
+        with self.lock:
+            waiter = self.pending.get(msg.get("id"))
+        if not waiter or waiter["event"].is_set():
+            return
+        allow = bool(msg.get("allow"))
+        if allow and msg.get("always"):
+            self.always.setdefault(waiter["conv"], set()).add(waiter["key"])
+        if allow and waiter.get("plan"):
+            # "Go ahead" on a plan: Peanut leaves Look mode and asks before each change from here on.
+            with self.lock:
+                if self.turn is not None and self.turn["mode"] == "look":
+                    self.turn["mode"] = "ask"
+            if self.settings.get("mode") == "look":
+                self.settings["mode"] = "ask"
+                self._save(self.settings_path, self.settings)
+                self.emit({"type": "mode", "mode": "ask"})
+        waiter["answer"] = {"behavior": "allow"} if allow else {
+            "behavior": "deny",
+            "message": "The user chose not to allow this. Ask them what they'd like to do instead.",
+        }
+        waiter["event"].set()
+        self.emit({"type": "approval_done", "id": msg.get("id"), "allowed": allow})
+
+    def _release_approvals(self):
+        with self.lock:
+            waiting = list(self.pending.items())
+        for approval_id, waiter in waiting:
+            if not waiter["event"].is_set():
+                waiter["answer"] = {"behavior": "deny", "message": "The user stopped this."}
+                waiter["event"].set()
+                self.emit({"type": "approval_done", "id": approval_id, "allowed": False})

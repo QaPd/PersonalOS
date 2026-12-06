@@ -1,0 +1,181 @@
+#!/usr/bin/env python3
+"""End-to-end test of Peanut's engine with a fake `claude` (no account or network needed).
+
+Run: python3 tests/peanut/test_engine.py
+"""
+
+import os
+import queue
+import shutil
+import sys
+import tempfile
+import time
+
+REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+PEANUT = os.path.join(REPO, "system_files/usr/share/peanutos/peanut")
+
+
+def setup_home():
+    home = tempfile.mkdtemp(prefix="peanut-test-")
+    os.environ["HOME"] = home
+    os.environ["XDG_DATA_HOME"] = os.path.join(home, ".local/share")
+    os.environ["XDG_RUNTIME_DIR"] = os.path.join(home, "run")
+    os.makedirs(os.environ["XDG_RUNTIME_DIR"], mode=0o700)
+    os.environ.pop("CLAUDE_CONFIG_DIR", None)
+    bin_dir = os.path.join(home, ".local/bin")
+    os.makedirs(bin_dir)
+    shutil.copy(os.path.join(os.path.dirname(os.path.abspath(__file__)), "fake_claude.py"), os.path.join(bin_dir, "claude"))
+    os.chmod(os.path.join(bin_dir, "claude"), 0o755)
+    return home
+
+
+class Recorder:
+    def __init__(self):
+        self.events = queue.Queue()
+        self.seen = []
+
+    def __call__(self, event):
+        self.events.put(event)
+
+    def wait(self, kind, timeout=20, where=None):
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            try:
+                ev = self.events.get(timeout=max(0.05, deadline - time.time()))
+            except queue.Empty:
+                break
+            self.seen.append(ev)
+            if ev.get("type") == kind and (where is None or where(ev)):
+                return ev
+        raise AssertionError(f"no {kind} event; saw {[e.get('type') for e in self.seen[-25:]]}")
+
+    def drain(self):
+        out = []
+        while True:
+            try:
+                out.append(self.events.get_nowait())
+            except queue.Empty:
+                return out
+
+
+def main():
+    home = setup_home()
+    sys.path.insert(0, PEANUT)
+    import peanut_core
+
+    rec = Recorder()
+    engine = peanut_core.Peanut(rec)
+
+    # 1. Setup state: installed, signed in, plan detected
+    engine.handle({"type": "hello"})
+    state = rec.wait("state")
+    assert state["setup"]["installed"] and state["setup"]["signed_in"], state["setup"]
+    assert state["setup"]["plan"] == "Max plan", state["setup"]
+    print("ok  setup state:", state["setup"]["plan"])
+
+    # 2. Ask mode: approval card, allow, streamed answer
+    engine.handle({"type": "send", "text": "What's in my home folder?", "mode": "ask"})
+    rec.wait("turn_start")
+    delta = rec.wait("text_delta")
+    assert delta["seg"] == "1:0", delta
+    tool = rec.wait("tool_start", where=lambda e: not e.get("pending"))
+    assert tool["title"] == "List the files in your home folder" and tool["detail"] == "ls -la ~", tool
+    ask = rec.wait("approval")
+    assert ask["title"] == "List the files in your home folder" and ask["detail"] == "ls -la ~" and not ask["risky"], ask
+    engine.handle({"type": "approval_reply", "id": ask["id"], "allow": True})
+    rec.wait("approval_done", where=lambda e: e["allowed"])
+    end_tool = rec.wait("tool_end")
+    assert end_tool["ok"] and "Games" in end_tool["output"], end_tool
+    final = rec.wait("text_final", where=lambda e: e["seg"] == "2:0")
+    assert "Games" in final["text"], final
+    end = rec.wait("turn_end")
+    assert end["ok"] and end["session"], end
+    session = end["session"]
+    convs = rec.wait("conversations")
+    assert convs["conversations"][0]["id"] == session and convs["current"] == session, convs
+    assert convs["conversations"][0]["title"] == "What's in my home folder?", convs
+    print("ok  ask mode turn, approval allowed, session", session[:8])
+
+    # 3. Same chat, deny this time (and the session is resumed)
+    engine.handle({"type": "send", "text": "Again please", "mode": "ask"})
+    ask = rec.wait("approval")
+    engine.handle({"type": "approval_reply", "id": ask["id"], "allow": False})
+    end_tool = rec.wait("tool_end")
+    assert not end_tool["ok"], end_tool
+    end = rec.wait("turn_end")
+    assert end["ok"] and end["session"] == session, end
+    print("ok  approval denied, same session resumed")
+
+    # 4. "Always allow in this chat" covers the next ls
+    engine.handle({"type": "send", "text": "Once more", "mode": "ask"})
+    ask = rec.wait("approval")
+    engine.handle({"type": "approval_reply", "id": ask["id"], "allow": True, "always": True})
+    rec.wait("turn_end")
+    engine.handle({"type": "send", "text": "And one more time", "mode": "ask"})
+    end_tool = rec.wait("tool_end")
+    assert end_tool["ok"] and not any(e.get("type") == "approval" for e in rec.seen[-12:]), "should not ask again"
+    rec.wait("turn_end")
+    print("ok  always allow in this chat")
+
+    # 5. Look mode blocks without asking
+    engine.handle({"type": "new_chat"})
+    rec.wait("history")
+    engine.handle({"type": "send", "text": "Look only", "mode": "look"})
+    note = rec.wait("notice")
+    assert "Look mode" in note["text"], note
+    end_tool = rec.wait("tool_end")
+    assert not end_tool["ok"] and "Look mode" in end_tool["output"], end_tool
+    end = rec.wait("turn_end")
+    assert end["session"] != session, "new chat should get a new session"
+    look_session = end["session"]
+    assert not any(e.get("type") == "approval" for e in rec.seen[-20:])
+    print("ok  look mode denies without asking")
+
+    # 6. Reopen the first chat from its transcript
+    engine.handle({"type": "open_chat", "id": session})
+    hist = rec.wait("history")
+    kinds = [i["kind"] for i in hist["items"]]
+    assert kinds[:4] == ["user", "assistant", "tool", "assistant"], kinds
+    assert hist["items"][2]["ok"] and "Games" in hist["items"][2]["output"], hist["items"][2]
+    print("ok  history reloads:", kinds[:6], "...")
+
+    # 7. Stop while it's working
+    engine.handle({"type": "new_chat"})
+    rec.wait("history")
+    engine.handle({"type": "send", "text": "slow task", "mode": "ask"})
+    rec.wait("tool_start", where=lambda e: not e.get("pending"))
+    engine.handle({"type": "stop"})
+    end = rec.wait("turn_end", timeout=20)
+    assert not end["ok"] and end["error"] == "Stopped.", end
+    print("ok  stop")
+
+    # 8. Errors become friendly
+    engine.handle({"type": "new_chat"})
+    rec.wait("history")
+    engine.handle({"type": "send", "text": "this will fail", "mode": "ask"})
+    end = rec.wait("turn_end")
+    assert not end["ok"] and "isn't signed in" in end["error"], end
+    print("ok  sign-in error:", end["error"])
+
+    # 9. Delete a chat (and its transcript)
+    path = peanut_core.transcript_path(look_session)
+    assert path and os.path.exists(path)
+    engine.handle({"type": "delete_chat", "id": look_session})
+    convs = rec.wait("conversations", where=lambda e: all(c["id"] != look_session for c in e["conversations"]))
+    assert not os.path.exists(path)
+    print("ok  delete chat")
+
+    # 10. Signed out shows setup
+    os.environ["FAKE_CLAUDE_LOGGED_OUT"] = "1"
+    engine.handle({"type": "hello"})
+    state = rec.wait("state")
+    assert state["setup"]["installed"] and not state["setup"]["signed_in"], state["setup"]
+    print("ok  signed-out state")
+
+    engine.shutdown()
+    shutil.rmtree(home, ignore_errors=True)
+    print("all engine tests passed")
+
+
+if __name__ == "__main__":
+    main()

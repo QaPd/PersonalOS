@@ -1,0 +1,429 @@
+#!/usr/bin/env python3
+"""Install, update and start Anthropic's official Claude desktop app on PeanutOS.
+
+Anthropic ships the Linux beta of the Claude app as a .deb for Ubuntu and Debian only. This downloads
+that same package from Anthropic's apt repository, checks Anthropic's signature and every checksum,
+and unpacks it into ~/.local/share/peanutos/claude-app. Nothing outside your home folder changes.
+
+  peanutos-claude-app install      download and unpack the newest version
+  peanutos-claude-app update       the same, only when there's a newer version (the daily timer runs this)
+  peanutos-claude-app open [URL]   start the app (offers to install it first)
+  peanutos-claude-app status       show the installed version
+  peanutos-claude-app remove       delete the app from your home folder
+"""
+
+import configparser
+import gzip
+import hashlib
+import io
+import lzma
+import os
+import platform
+import re
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+import urllib.request
+
+REPO = "https://downloads.claude.ai/claude-desktop/apt/stable"
+KEY_URLS = ("https://downloads.claude.ai/claude-desktop/key.asc", "https://downloads.claude.ai/keys/claude-code.asc")
+FINGERPRINT = "31DDDE24DDFAB679F42D7BD2BAA929FF1A7ECACE"  # Anthropic's package signing key
+DATA_HOME = os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share")
+BASE = os.path.join(DATA_HOME, "peanutos", "claude-app")
+CURRENT = os.path.join(BASE, "current")
+DESKTOP_ID = "org.peanutos.ClaudeApp.desktop"
+USER_DESKTOP = os.path.join(DATA_HOME, "applications", DESKTOP_ID)
+ICON_NAME = "peanutos-claude-app"
+QUIET = "--quiet" in sys.argv
+
+
+class Failed(Exception):
+    pass
+
+
+def say(*parts):
+    if not QUIET:
+        print(*parts, flush=True)
+
+
+def arch():
+    machine = platform.machine()
+    return {"x86_64": "amd64", "aarch64": "arm64", "arm64": "arm64"}.get(machine) or sys.exit(f"Unsupported processor: {machine}")
+
+
+def fetch(url, dest=None, progress=False):
+    request = urllib.request.Request(url, headers={"User-Agent": "PeanutOS claude-app installer"})
+    with urllib.request.urlopen(request, timeout=60) as response:
+        if dest is None:
+            return response.read()
+        total = int(response.headers.get("Content-Length") or 0)
+        done = 0
+        digest = hashlib.sha256()
+        with open(dest, "wb") as f:
+            while True:
+                chunk = response.read(1 << 20)
+                if not chunk:
+                    break
+                f.write(chunk)
+                digest.update(chunk)
+                done += len(chunk)
+                if progress and total and not QUIET:
+                    print(f"\r  {done * 100 // total:3d}%  {done / 1e6:.0f} of {total / 1e6:.0f} MB", end="", flush=True)
+        if progress and not QUIET:
+            print()
+        return digest.hexdigest()
+
+
+def need(tool):
+    if not shutil.which(tool):
+        raise Failed(f"`{tool}` is missing, so the download can't be checked.")
+
+
+def verified_release(tmp):
+    """Download Anthropic's key and the signed repository index, and check both."""
+    need("gpg")
+    need("gpgv")
+    home = os.path.join(tmp, "gnupg")
+    os.makedirs(home, mode=0o700)
+    key_asc = os.path.join(tmp, "key.asc")
+    for url in KEY_URLS:
+        try:
+            with open(key_asc, "wb") as f:
+                f.write(fetch(url))
+            break
+        except OSError:
+            continue
+    else:
+        raise Failed("Couldn't download Anthropic's signing key. Is the internet working?")
+    shown = subprocess.run(["gpg", "--homedir", home, "--show-keys", "--with-colons", key_asc], capture_output=True, text=True)
+    primaries = [line.split(":")[9] for line in shown.stdout.splitlines() if line.startswith("fpr:")][:1]
+    if primaries != [FINGERPRINT]:
+        raise Failed("The signing key didn't match Anthropic's, so nothing was installed.")
+    keyring = os.path.join(tmp, "key.gpg")
+    subprocess.run(["gpg", "--homedir", home, "--batch", "--yes", "--dearmor", "-o", keyring, key_asc], check=True, capture_output=True)
+
+    inrelease = os.path.join(tmp, "InRelease")
+    with open(inrelease, "wb") as f:
+        f.write(fetch(f"{REPO}/dists/stable/InRelease"))
+    release = os.path.join(tmp, "Release")
+    check = subprocess.run(
+        ["gpgv", "--homedir", home, "--status-fd", "1", "--keyring", keyring, "--output", release, inrelease],
+        capture_output=True, text=True,
+    )
+    valid = [line.split() for line in check.stdout.splitlines() if line.startswith("[GNUPG:] VALIDSIG")]
+    if check.returncode != 0 or not any(FINGERPRINT in fields for fields in valid):
+        raise Failed("Anthropic's signature on the package list didn't check out, so nothing was installed.")
+    with open(release, encoding="utf-8") as f:
+        return f.read()
+
+
+def packages_index(release, tmp):
+    """The package list for this processor, checked against the signed index."""
+    sums, in_sha = {}, False
+    for line in release.splitlines():
+        if line.startswith("SHA256:"):
+            in_sha = True
+            continue
+        if in_sha:
+            if not line.startswith(" "):
+                break
+            digest, _size, name = line.split()
+            sums[name] = digest
+    base = f"main/binary-{arch()}/Packages"
+    for suffix, opener in (("", lambda b: b), (".xz", lzma.decompress), (".gz", gzip.decompress)):
+        name = base + suffix
+        if name in sums:
+            data = fetch(f"{REPO}/dists/stable/{name}")
+            if hashlib.sha256(data).hexdigest() != sums[name]:
+                raise Failed("The package list was damaged on the way, so nothing was installed.")
+            return opener(data).decode("utf-8")
+    raise Failed(f"Anthropic doesn't publish the Claude app for this processor ({arch()}).")
+
+
+def version_key(version):
+    parts = re.split(r"[^0-9A-Za-z]+|(?<=\d)(?=\D)|(?<=\D)(?=\d)", version)
+    return [(0, int(p)) if p.isdigit() else (1, p) for p in parts if p]
+
+
+def newest(packages):
+    best = None
+    for stanza in packages.split("\n\n"):
+        fields = {}
+        for line in stanza.splitlines():
+            key, sep, value = line.partition(": ")
+            if sep and not line.startswith(" "):
+                fields[key] = value.strip()
+        if fields.get("Package") == "claude-desktop" and fields.get("Filename") and fields.get("SHA256"):
+            if best is None or version_key(fields["Version"]) > version_key(best["Version"]):
+                best = fields
+    if not best:
+        raise Failed("The Claude app wasn't in Anthropic's package list.")
+    return best
+
+
+def installed_version():
+    try:
+        return os.path.basename(os.path.realpath(CURRENT)) if os.path.exists(CURRENT) else None
+    except OSError:
+        return None
+
+
+def deb_data(deb_path):
+    """Return the data.tar member of a .deb (an `ar` archive) as an uncompressed tar stream."""
+    with open(deb_path, "rb") as f:
+        if f.read(8) != b"!<arch>\n":
+            raise Failed("The download isn't a valid package.")
+        while True:
+            header = f.read(60)
+            if len(header) < 60:
+                break
+            name = header[:16].decode().strip().rstrip("/")
+            size = int(header[48:58].decode().strip())
+            if name.startswith("data.tar"):
+                data = f.read(size)
+                if name.endswith(".xz"):
+                    return io.BytesIO(lzma.decompress(data))
+                if name.endswith(".gz"):
+                    return io.BytesIO(gzip.decompress(data))
+                if name.endswith(".zst"):
+                    try:
+                        from compression import zstd  # Python 3.14+
+                        return io.BytesIO(zstd.decompress(data))
+                    except ImportError:
+                        out = subprocess.run(["zstd", "-dc"], input=data, capture_output=True, check=True)
+                        return io.BytesIO(out.stdout)
+                if name.endswith(".tar"):
+                    return io.BytesIO(data)
+                raise Failed(f"Unknown package compression: {name}")
+            f.seek(size + (size & 1), os.SEEK_CUR)
+    raise Failed("The package has no files in it.")
+
+
+def safe_member(member, path):
+    """Keep regular files, folders and links that stay inside the app folder; skip anything else."""
+    try:
+        return tarfile.data_filter(member, path)
+    except tarfile.FilterError:
+        return None
+
+
+def unpack(deb_path, dest):
+    with tarfile.open(fileobj=deb_data(deb_path), mode="r:") as tar:
+        if hasattr(tarfile, "data_filter"):
+            tar.extractall(dest, filter=safe_member)
+        else:
+            raise Failed("This Python is too old to unpack the app safely.")
+
+
+def find_electron(root):
+    expected = os.path.join(root, "usr/lib/claude-desktop/claude-desktop")
+    if os.path.isfile(expected):
+        return expected
+    for folder, _dirs, files in os.walk(root):
+        if "claude-desktop" in files and os.path.exists(os.path.join(folder, "resources", "app.asar")):
+            return os.path.join(folder, "claude-desktop")
+    return None
+
+
+def desktop_integration(root):
+    """Menu entry with the official name and icon, and the claude:// sign-in link handler."""
+    name, wm_class, icon_source = "Claude", "", None
+    entries = glob_files(os.path.join(root, "usr/share/applications"), ".desktop")
+    if entries:
+        parser = configparser.ConfigParser(interpolation=None, strict=False)
+        parser.optionxform = str
+        parser.read(entries[0], encoding="utf-8")
+        entry = parser["Desktop Entry"] if parser.has_section("Desktop Entry") else {}
+        name = entry.get("Name", name)
+        wm_class = entry.get("StartupWMClass", "")
+        icon = entry.get("Icon", "")
+        if icon:
+            stem = os.path.basename(icon).rsplit(".png", 1)[0]
+            icon_source = glob_files(os.path.join(root, "usr/share/icons/hicolor"), f"/apps/{stem}.png", recursive=True)
+    if not wm_class:
+        wm_class = os.path.basename(entries[0])[: -len(".desktop")] if entries else "Claude"
+    icon_value = "internet-chat"
+    for path in icon_source or []:
+        size = path.split("/hicolor/")[1].split("/")[0]
+        target = os.path.join(DATA_HOME, "icons/hicolor", size, "apps", ICON_NAME + ".png")
+        os.makedirs(os.path.dirname(target), exist_ok=True)
+        shutil.copyfile(path, target)
+        icon_value = ICON_NAME
+    os.makedirs(os.path.dirname(USER_DESKTOP), exist_ok=True)
+    with open(USER_DESKTOP, "w", encoding="utf-8") as f:
+        f.write(
+            "[Desktop Entry]\nType=Application\n"
+            f"Name={name}\nGenericName=AI assistant\n"
+            "Comment=Anthropic's Claude app (Linux beta, installed by PeanutOS)\n"
+            "Exec=/usr/bin/peanutos-claude-app open %u\n"
+            f"Icon={icon_value}\nTerminal=false\nCategories=Office;Utility;\n"
+            "MimeType=x-scheme-handler/claude;\n"
+            f"StartupWMClass={wm_class}\n"
+        )
+    for cmd in (["update-desktop-database", os.path.dirname(USER_DESKTOP)], ["xdg-mime", "default", DESKTOP_ID, "x-scheme-handler/claude"]):
+        if shutil.which(cmd[0]):
+            subprocess.run(cmd, capture_output=True)
+
+
+def glob_files(folder, suffix, recursive=False):
+    found = []
+    if not os.path.isdir(folder):
+        return found
+    for path, _dirs, files in os.walk(folder):
+        for name in files:
+            full = os.path.join(path, name)
+            if full.endswith(suffix):
+                found.append(full)
+        if not recursive:
+            break
+    return sorted(found)
+
+
+def cowork_check():
+    """Cowork runs its tasks in a small virtual machine. Say what's missing, and offer to fix group access."""
+    if QUIET:
+        return
+    problems = []
+    if not os.path.exists("/dev/kvm"):
+        problems.append("hardware virtualization is off (turn on VT-x/AMD-V or SVM in your BIOS/UEFI settings)")
+    if not shutil.which("qemu-system-x86_64") and arch() == "amd64":
+        problems.append("QEMU isn't installed")
+    groups = subprocess.run(["id", "-nG"], capture_output=True, text=True).stdout.split()
+    if os.path.exists("/dev/kvm") and "kvm" not in groups:
+        print("\nCowork, the Claude app's agent mode, needs your account in the 'kvm' group.")
+        reply = input("Add it now? A password window will appear. [y/N] ").strip().lower()
+        if reply in ("y", "yes"):
+            user = os.environ.get("USER") or subprocess.run(["id", "-un"], capture_output=True, text=True).stdout.strip()
+            done = subprocess.run(["pkexec", "/usr/libexec/peanutos-kvm-access", user])
+            if done.returncode == 0:
+                print("Done. Log out and back in before using Cowork.")
+    for problem in problems:
+        print(f"Note: Cowork won't work yet: {problem}. Chat and Claude Code still work.")
+
+
+def install(only_if_newer=False):
+    os.makedirs(BASE, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=BASE) as tmp:
+        say("Checking Anthropic's package list…")
+        package = newest(packages_index(verified_release(tmp), tmp))
+        version = package["Version"]
+        if only_if_newer and installed_version() == version:
+            say(f"The Claude app is up to date ({version}).")
+            return
+        size = int(package.get("Size") or 0)
+        say(f"Downloading the Claude app {version}" + (f" ({size / 1e6:.0f} MB)…" if size else "…"))
+        deb = os.path.join(tmp, "claude-desktop.deb")
+        digest = fetch(f"{REPO}/{package['Filename']}", deb, progress=True)
+        if digest != package["SHA256"]:
+            raise Failed("The download was damaged on the way, so nothing was installed. Try again.")
+        say("Unpacking…")
+        staging = os.path.join(tmp, "app")
+        unpack(deb, staging)
+        electron = find_electron(staging)
+        if not electron:
+            raise Failed("Couldn't find the app inside Anthropic's package; its layout may have changed.")
+        sandbox = os.path.join(os.path.dirname(electron), "chrome-sandbox")
+        if os.path.exists(sandbox):
+            os.remove(sandbox)  # can't be setuid in a home folder; user namespaces sandbox it instead
+        target = os.path.join(BASE, "versions", version)
+        if os.path.exists(target):
+            shutil.rmtree(target)
+        os.makedirs(os.path.dirname(target), exist_ok=True)
+        shutil.move(staging, target)
+    link = CURRENT + ".new"
+    if os.path.lexists(link):
+        os.remove(link)
+    os.symlink(os.path.join("versions", version), link)
+    os.replace(link, CURRENT)
+    keep = {version}
+    for old in sorted(os.listdir(os.path.join(BASE, "versions")), key=version_key)[-2:]:
+        keep.add(old)
+    for old in os.listdir(os.path.join(BASE, "versions")):
+        if old not in keep:
+            shutil.rmtree(os.path.join(BASE, "versions", old), ignore_errors=True)
+    desktop_integration(os.path.join(BASE, "versions", version))
+    say(f"Installed the Claude app {version}. Find it as “Claude” in the start menu.")
+    cowork_check()
+
+
+def userns_available():
+    try:
+        with open("/proc/sys/user/max_user_namespaces") as f:
+            if int(f.read().strip() or 0) == 0:
+                return False
+    except (OSError, ValueError):
+        pass
+    try:
+        with open("/proc/sys/kernel/unprivileged_userns_clone") as f:
+            return f.read().strip() != "0"
+    except OSError:
+        return True
+
+
+def open_app(url=None):
+    root = os.path.realpath(CURRENT) if os.path.exists(CURRENT) else None
+    electron = find_electron(root) if root else None
+    if not electron:
+        script = "/usr/bin/peanutos-claude-app install && exec /usr/bin/peanutos-claude-app open; read -r -p 'Press Enter to close. ' _"
+        terminal = ["konsole", "--hide-menubar", "-e"] if shutil.which("konsole") else ["xdg-terminal-exec"]
+        os.execvp(terminal[0], terminal + ["bash", "-c", "echo 'PeanutOS will download the Claude app from Anthropic.'; " + script])
+    args = [electron]
+    env = dict(os.environ)
+    if env.get("WAYLAND_DISPLAY") and env.get("CLAUDE_USE_X11") != "1":
+        args += [
+            "--ozone-platform=wayland",
+            "--enable-wayland-ime",
+            "--wayland-text-input-version=3",
+            "--enable-features=UseOzonePlatform,WaylandWindowDecorations,GlobalShortcutsPortal",
+        ]
+        env["GDK_BACKEND"] = "wayland"
+    if not userns_available():
+        args.append("--no-sandbox")
+    if url:
+        args.append(url)
+    os.chdir(os.path.expanduser("~"))
+    os.execve(electron, args, env)
+
+
+def remove():
+    shutil.rmtree(BASE, ignore_errors=True)
+    for path in [USER_DESKTOP] + glob_files(os.path.join(DATA_HOME, "icons/hicolor"), f"/apps/{ICON_NAME}.png", recursive=True):
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+    say("Removed the Claude app. Your chats are kept in your Claude account.")
+
+
+def main():
+    command = next((a for a in sys.argv[1:] if not a.startswith("--")), "status")
+    try:
+        if command == "install":
+            install()
+        elif command == "update":
+            if installed_version():
+                install(only_if_newer=True)
+        elif command == "open":
+            urls = [a for a in sys.argv[2:] if not a.startswith("--")]
+            open_app(urls[0] if urls else None)
+        elif command == "remove":
+            remove()
+        elif command == "status":
+            version = installed_version()
+            print(f"Claude app {version} is installed." if version else "The Claude app isn't installed.")
+        else:
+            print(__doc__)
+            return 2
+    except Failed as problem:
+        print(f"\n{problem}", file=sys.stderr)
+        return 1
+    except OSError as problem:
+        print(f"\nThe download or install stopped: {problem}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

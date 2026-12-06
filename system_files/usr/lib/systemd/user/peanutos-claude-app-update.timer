@@ -1,0 +1,11 @@
+[Unit]
+Description=Check for a new Claude app every day (PeanutOS)
+
+[Timer]
+OnBootSec=15min
+OnUnitActiveSec=1d
+RandomizedDelaySec=1h
+Persistent=true
+
+[Install]
+WantedBy=timers.target

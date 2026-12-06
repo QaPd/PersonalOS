@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Claude
+GenericName=AI assistant
+Comment=Anthropic's Claude app (Linux beta). PeanutOS downloads it the first time you open it.
+Exec=/usr/bin/peanutos-claude-app open %u
+Icon=internet-chat
+Terminal=false
+Categories=Office;Utility;
+MimeType=x-scheme-handler/claude;
