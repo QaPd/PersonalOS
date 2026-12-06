@@ -16,4 +16,5 @@ bash /ctx/10-packages.sh
 bash /ctx/20-branding.sh
 bash /ctx/30-look.sh
 bash /ctx/40-assistant.sh
+bash /ctx/50-apps.sh
 bash /ctx/90-initramfs.sh

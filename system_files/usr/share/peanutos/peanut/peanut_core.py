@@ -61,6 +61,51 @@ OLD_MODELS = {"": "default", "opus": "claude-opus-5-5", "sonnet": "claude-sonnet
 # Any other model name you type: letters, digits and . _ : @ / - (no spaces, can't start with -), maybe [1m].
 CUSTOM_MODEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:@/-]{0,99}(\[1m\])?")
 PRE_ALLOWED = "mcp__peanutos__screenshot,mcp__peanutos__peanutos_status,mcp__peanutos__open_app"
+
+# Roblox Studio's built-in MCP server, reached through Vinegar's Wine (see /usr/bin/peanutos-roblox-studio-mcp).
+# Peanut adds it to a turn while Studio is open. Tools that only look don't ask first.
+STUDIO_MCP = "/usr/bin/peanutos-roblox-studio-mcp"
+VINEGAR_VERSIONS = "~/.var/app/org.vinegarhq.Vinegar/data/vinegar/versions"
+STUDIO_SERVER = "roblox_studio"
+STUDIO_LOOK_TOOLS = (
+    "list_roblox_studios", "set_active_studio", "get_studio_state", "script_read", "script_search",
+    "script_grep", "search_game_tree", "inspect_instance", "get_console_output", "screen_capture",
+    "search_asset", "skill", "http_get", "wait_job_finished",
+)
+# What each Studio tool did / wants to do, in plain words; True marks ones that reach outside the place.
+STUDIO_WORDS = {
+    "list_roblox_studios": ("Checked which Studio windows are open", "Check which Studio windows are open", False),
+    "set_active_studio": ("Picked a Studio window to work in", "Pick a Studio window to work in", False),
+    "get_studio_state": ("Checked Roblox Studio", "Check Roblox Studio", False),
+    "script_read": ("Read a script in Roblox Studio", "Read a script in Roblox Studio", False),
+    "script_search": ("Searched your scripts", "Search your scripts", False),
+    "script_grep": ("Searched your scripts", "Search your scripts", False),
+    "multi_edit": ("Edited scripts in Roblox Studio", "Change scripts in Roblox Studio", False),
+    "search_game_tree": ("Looked through your place", "Look through your place", False),
+    "inspect_instance": ("Looked at part of your place", "Look at part of your place", False),
+    "execute_luau": ("Ran Luau code in Roblox Studio", "Run Luau code in Roblox Studio", False),
+    "start_stop_play": ("Started or stopped a playtest", "Start or stop a playtest", False),
+    "get_console_output": ("Read Studio's output", "Read Studio's output", False),
+    "screen_capture": ("Looked at the Studio viewport", "Look at the Studio viewport", False),
+    "character_navigation": ("Moved the playtest character", "Move the playtest character", False),
+    "user_keyboard_input": ("Pressed keys in the playtest", "Press keys in the playtest", False),
+    "user_mouse_input": ("Used the mouse in the playtest", "Use the mouse in the playtest", False),
+    "search_asset": ("Searched the Creator Store", "Search the Creator Store", False),
+    "insert_asset": ("Inserted an asset into your place", "Insert an asset into your place", False),
+    "generate_mesh": ("Made a mesh with Roblox's AI", "Make a mesh with Roblox's AI", False),
+    "generate_material": ("Made a material with Roblox's AI", "Make a material with Roblox's AI", False),
+    "generate_animation": ("Made an animation with Roblox's AI", "Make an animation with Roblox's AI", False),
+    "generate_avatar": ("Made an avatar with Roblox's AI", "Make an avatar with Roblox's AI", False),
+    "generate_procedural_model": ("Built a model from parts", "Build a model from parts", False),
+    "wait_job_finished": ("Waited for Roblox's AI", "Wait for Roblox's AI", False),
+    "upload_image": ("Uploaded an image to Roblox", "Upload an image to your Roblox account", True),
+    "store_image": ("Saved an image to Roblox", "Save an image to your Roblox account", True),
+    "save_place": ("Saved your place", "Save your place", False),
+    "subagent": ("Asked Studio's assistant for help", "Ask Studio's assistant for help", False),
+    "skill": ("Read a Roblox guide", "Read a Roblox guide", False),
+    "http_get": ("Read a Roblox web page", "Read a Roblox web page", False),
+    "submit_feedback": ("Sent feedback to Roblox", "Send feedback to Roblox", True),
+}
 RISKY = re.compile(
     r"(^|[\s;&|(])(sudo|pkexec|rm|dd|mkfs\S*|shred|wipefs|chmod\s+-R|chown|systemctl|rpm-ostree|bootc|"
     r"flatpak\s+(uninstall|remove)|git\s+push\s+.*--force|kill(all)?)\b|>\s*/dev/|\|\s*(ba)?sh\b"
@@ -134,6 +179,10 @@ def describe_tool(name, args):
         return f"Started a helper: {short(args.get('description') or args.get('prompt'), 80)}", ""
     if name == "ExitPlanMode":
         return "Peanut has a plan", str(args.get("plan", ""))
+    if name.startswith(f"mcp__{STUDIO_SERVER}__"):
+        tool = name.split("__", 2)[2]
+        title = STUDIO_WORDS.get(tool, (f"Used {tool.replace('_', ' ')} in Roblox Studio",))[0]
+        return title, studio_detail(tool, args)
     if name.startswith("mcp__peanutos__"):
         tool = name.split("__", 2)[2]
         if tool == "screenshot":
@@ -171,11 +220,51 @@ def describe_request(name, args):
         if args.get("action") == "install":
             return "Download the new PeanutOS (asks for your password)", "", True
         return "Check for a PeanutOS update", "", False
+    if name.startswith(f"mcp__{STUDIO_SERVER}__"):
+        tool = name.split("__", 2)[2]
+        _, ask, outside = STUDIO_WORDS.get(tool, (None, f"Use {tool.replace('_', ' ')} in Roblox Studio", False))
+        return ask, studio_detail(tool, args), outside
     if name.startswith("mcp__"):
         parts = name.split("__", 2)
         tool = parts[2] if len(parts) == 3 else name
         return f"Use {tool.replace('_', ' ')} ({parts[1] if len(parts) == 3 else 'connector'})", short(json.dumps(args), 800), False
     return f"Use {name}", short(json.dumps(args), 800), False
+
+
+def studio_detail(tool, args):
+    """The part of a Studio tool call worth showing: the code, the edit, or the arguments."""
+    for key in ("code", "source", "luau", "script"):
+        if isinstance(args.get(key), str) and args[key].strip():
+            return short(args[key], 1500) if tool != "execute_luau" else args[key][:4000]
+    return short(json.dumps(args, ensure_ascii=False), 800) if args else ""
+
+
+def studio_running():
+    """Whether Roblox Studio is open. Under Wine its process is named after RobloxStudioBeta.exe
+    (the program itself, not just a command that mentions it)."""
+    for pid in os.listdir("/proc"):
+        if not pid.isdigit():
+            continue
+        try:
+            with open(f"/proc/{pid}/cmdline", "rb") as f:
+                program = f.read().split(b"\0", 1)[0].replace(b"\\", b"/").lower()
+            with open(f"/proc/{pid}/comm", "rb") as f:
+                name = f.read().strip().lower()
+        except OSError:
+            continue
+        if program.endswith(b"/robloxstudiobeta.exe") or program == b"robloxstudiobeta.exe" or name == b"robloxstudiobet":
+            return True
+    return False
+
+
+def studio_mcp_ready():
+    """Studio's MCP server can be reached: the helper is there, Vinegar installed Studio, and it's open."""
+    versions = os.path.expanduser(VINEGAR_VERSIONS)
+    return (
+        os.access(STUDIO_MCP, os.X_OK)
+        and bool(glob.glob(os.path.join(versions, "version-*", "StudioMCP.exe")))
+        and studio_running()
+    )
 
 
 def approval_key(name, args):
@@ -311,6 +400,7 @@ class Peanut:
         self.lock = threading.RLock()
         self.pending = {}
         self.always = {}
+        self.studio_connected = False
         self.inbox = queue.Queue()
         threading.Thread(target=self._worker, daemon=True).start()
         self._start_socket()
@@ -505,7 +595,7 @@ class Peanut:
 
     # --- running a turn ------------------------------------------------------------------------------
 
-    def claude_args(self, claude, mode, session):
+    def claude_args(self, claude, mode, session, studio=False):
         mcp = {
             "mcpServers": {
                 "peanutos": {
@@ -516,6 +606,10 @@ class Peanut:
                 }
             }
         }
+        allowed = PRE_ALLOWED
+        if studio:
+            mcp["mcpServers"][STUDIO_SERVER] = {"type": "stdio", "command": STUDIO_MCP, "args": []}
+            allowed += "," + ",".join(f"mcp__{STUDIO_SERVER}__{tool}" for tool in STUDIO_LOOK_TOOLS)
         args = [
             claude, "-p",
             "--output-format", "stream-json", "--verbose", "--include-partial-messages",
@@ -523,7 +617,7 @@ class Peanut:
             "--permission-mode", MODES[mode],
             "--permission-prompt-tool", "mcp__peanutos__approve",
             "--mcp-config", json.dumps(mcp),
-            "--allowedTools", PRE_ALLOWED,
+            "--allowedTools", allowed,
             "--add-dir", os.path.expanduser("~"),
         ]
         if os.path.exists(SYSTEM_PROMPT):
@@ -575,10 +669,11 @@ class Peanut:
                 "session": self.current, "started_session": self.current,
                 "conv_key": self.current or "new-" + uuid.uuid4().hex,
                 "counter": 0, "streamed": False, "stderr": [], "result": None, "stopped": False,
+                "studio": studio_mcp_ready(),
             }
             try:
                 proc = subprocess.Popen(
-                    self.claude_args(claude, mode, self.current), cwd=self.workspace, env=self.claude_env(),
+                    self.claude_args(claude, mode, self.current, studio=turn["studio"]), cwd=self.workspace, env=self.claude_env(),
                     stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True,
                 )
             except OSError as exc:
@@ -634,6 +729,7 @@ class Peanut:
             if sub == "init":
                 self._adopt_session(turn, msg.get("session_id"))
                 self._note_model(turn, str(msg.get("model") or ""))
+                self._note_studio(turn, msg.get("mcp_servers"))
             elif sub == "api_retry":
                 reason = {
                     "rate_limit": "You're near a usage limit, or Claude is busy",
@@ -693,6 +789,23 @@ class Peanut:
         if kind == "result":
             turn["result"] = msg
             self._adopt_session(turn, msg.get("session_id"))
+
+    def _note_studio(self, turn, servers):
+        """Say when Peanut connects to Roblox Studio, or couldn't."""
+        if not turn.get("studio"):
+            self.studio_connected = False
+            return
+        status = next((str(s.get("status", "")) for s in servers or [] if isinstance(s, dict) and s.get("name") == STUDIO_SERVER), "")
+        if status == "connected":
+            if not self.studio_connected:
+                self.emit({"type": "notice", "level": "info", "text": "Peanut is connected to Roblox Studio."})
+            self.studio_connected = True
+        else:
+            self.studio_connected = False
+            self.emit({"type": "notice", "level": "warn",
+                       "text": "Roblox Studio is open, but Peanut couldn't connect to it, so it can't work inside "
+                               "Studio this time. In Studio, open the Assistant, then … > Manage MCP Servers, and "
+                               "turn on Enable Studio as MCP server."})
 
     def _note_model(self, turn, used):
         """Tell the window which model is answering, and say so if it isn't the one picked."""

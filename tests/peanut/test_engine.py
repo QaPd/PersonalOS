@@ -8,6 +8,7 @@ import json
 import os
 import queue
 import shutil
+import subprocess
 import sys
 import tempfile
 import time
@@ -230,7 +231,54 @@ def main():
     old.shutdown()
     print("ok  settings from the first Peanut carried over")
 
-    # 11. Signed out shows setup
+    # 11. Roblox Studio: Peanut connects to Studio's MCP server while Studio is open
+    title, _ = peanut_core.describe_tool("mcp__roblox_studio__script_read", {"path": "game.ServerScriptService.Main"})
+    assert title == "Read a script in Roblox Studio", title
+    ask = peanut_core.describe_request("mcp__roblox_studio__execute_luau", {"code": "print(workspace.Name)"})
+    assert ask == ("Run Luau code in Roblox Studio", "print(workspace.Name)", False), ask
+    assert peanut_core.describe_request("mcp__roblox_studio__upload_image", {})[2], "uploads reach outside the place"
+
+    version = os.path.join(home, ".var/app/org.vinegarhq.Vinegar/data/vinegar/versions/version-test")
+    os.makedirs(version)
+    open(os.path.join(version, "StudioMCP.exe"), "w").close()
+    helper = os.path.join(home, "studio-mcp")
+    with open(helper, "w") as f:
+        f.write("#!/bin/sh\nexit 0\n")
+    os.chmod(helper, 0o755)
+    peanut_core.STUDIO_MCP = helper
+
+    def studio_server(args):
+        return json.loads(flag(args, "--mcp-config"))["mcpServers"].get("roblox_studio")
+
+    engine.handle({"type": "send", "text": "quick, no studio yet", "mode": "ask"})
+    rec.wait("turn_end")
+    assert studio_server(last_args()) is None, "Studio isn't open"
+    # A stand-in Studio: a process whose program name is RobloxStudioBeta.exe, as under Wine.
+    studio = subprocess.Popen(["Z:\\home\\peanut\\version-test\\RobloxStudioBeta.exe", "120"], executable="sleep")
+    try:
+        engine.handle({"type": "send", "text": "quick, studio is open", "mode": "ask"})
+        note = rec.wait("notice", where=lambda e: "Roblox Studio" in e["text"])
+        assert note["level"] == "info" and "connected" in note["text"], note
+        rec.wait("turn_end")
+        args = last_args()
+        assert studio_server(args) == {"type": "stdio", "command": helper, "args": []}, studio_server(args)
+        assert "mcp__roblox_studio__script_read" in flag(args, "--allowedTools")
+        assert "mcp__roblox_studio__multi_edit" not in flag(args, "--allowedTools"), "edits ask first"
+        engine.handle({"type": "send", "text": "quick, still open", "mode": "ask"})
+        rec.wait("turn_end")
+        assert not [e for e in rec.seen[-8:] if e.get("type") == "notice"], "say 'connected' only once"
+        os.environ["FAKE_MCP_FAILED"] = "roblox_studio"
+        engine.handle({"type": "send", "text": "quick, broken", "mode": "ask"})
+        warn = rec.wait("notice", where=lambda e: "Roblox Studio" in e["text"])
+        assert warn["level"] == "warn" and "Enable Studio as MCP server" in warn["text"], warn
+        rec.wait("turn_end")
+        os.environ.pop("FAKE_MCP_FAILED")
+    finally:
+        studio.kill()
+        studio.wait()
+    print("ok  Roblox Studio connects while it's open, says so once, explains a failure")
+
+    # 12. Signed out shows setup
     os.environ["FAKE_CLAUDE_LOGGED_OUT"] = "1"
     engine.handle({"type": "hello"})
     state = rec.wait("state")

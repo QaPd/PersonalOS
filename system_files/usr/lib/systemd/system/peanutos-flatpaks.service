@@ -1,0 +1,20 @@
+[Unit]
+Description=Install PeanutOS apps from Flathub (Roblox and Roblox Studio)
+Documentation=file:///usr/share/peanutos/flatpaks
+Wants=network-online.target
+After=network-online.target bazzite-flatpak-manager.service
+ConditionPathExists=/usr/share/peanutos/flatpaks
+# Keep trying until the apps are in (no internet yet, Flathub busy...).
+StartLimitIntervalSec=0
+
+[Service]
+# "exec", not "oneshot": startup doesn't wait for the downloads.
+Type=exec
+ExecStart=/usr/libexec/peanutos-flatpaks
+Restart=on-failure
+RestartSec=3min
+Nice=10
+IOSchedulingClass=idle
+
+[Install]
+WantedBy=multi-user.target

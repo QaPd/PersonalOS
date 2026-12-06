@@ -290,8 +290,28 @@ def desktop_dirs():
     return out
 
 
+# Names people use for apps whose own names don't say it.
+APP_ALIASES = {
+    "roblox studio": "org.vinegarhq.Vinegar",
+    "studio": "org.vinegarhq.Vinegar",
+    "roblox": "org.vinegarhq.Sober",
+    "roblox player": "org.vinegarhq.Sober",
+}
+
+
 def find_app(name):
     wanted = name.lower().strip()
+    alias = APP_ALIASES.get(wanted)
+    if alias:
+        for folder in desktop_dirs():
+            path = os.path.join(folder, alias + ".desktop")
+            if os.path.isfile(path):
+                parser = configparser.ConfigParser(interpolation=None, strict=False)
+                try:
+                    parser.read(path, encoding="utf-8")
+                    return (3, path, parser["Desktop Entry"].get("Name", alias))
+                except (configparser.Error, KeyError, UnicodeDecodeError):
+                    return (3, path, alias)
     best = None
     for folder in desktop_dirs():
         for path in glob.glob(os.path.join(folder, "*.desktop")):
@@ -313,7 +333,7 @@ def find_app(name):
                     score = max(score, 3)
                 elif low and (wanted in low or low in wanted):
                     score = max(score, 2)
-            if not score and wanted in keywords.lower():
+            if not score and (wanted in keywords.lower() or (len(wanted) > 3 and wanted in entry.get("Comment", "").lower())):
                 score = 1
             if score and (best is None or score > best[0]):
                 best = (score, path, entry.get("Name", app_id))

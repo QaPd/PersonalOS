@@ -1,0 +1,32 @@
+#!/usr/bin/bash
+#
+# Roblox Studio's built-in MCP server, for AI apps on PeanutOS: Peanut, Claude Code, the Claude app.
+#
+# On Windows, Studio tells AI apps to run %LOCALAPPDATA%\Roblox\mcp.bat, which starts StudioMCP.exe.
+# On PeanutOS, Studio runs through Vinegar (Wine), so this starts that same StudioMCP.exe inside
+# Vinegar's Wine. Peanut uses it on its own whenever Studio is open. For Claude Code in a terminal:
+#
+#   claude mcp add --transport stdio Roblox_Studio -- /usr/bin/peanutos-roblox-studio-mcp
+#
+# Turn it on in Studio first: Assistant > ... > Manage MCP Servers > Enable Studio as MCP server.
+
+VINEGAR=org.vinegarhq.Vinegar
+VERSIONS="${PEANUTOS_VINEGAR_VERSIONS:-${HOME}/.var/app/${VINEGAR}/data/vinegar/versions}"
+
+# The newest Studio that Vinegar installed.
+exe=""
+for candidate in "${VERSIONS}"/version-*/StudioMCP.exe; do
+    [[ -f "${candidate}" ]] || continue
+    if [[ -z "${exe}" || "${candidate}" -nt "${exe}" ]]; then
+        exe="${candidate}"
+    fi
+done
+if [[ -z "${exe}" ]]; then
+    echo "Roblox Studio isn't installed through Vinegar yet (no StudioMCP.exe under ${VERSIONS})." \
+        "Open Vinegar once so it installs Studio." >&2
+    exit 1
+fi
+
+# "vinegar exec" runs a program with Vinegar's Wine in Studio's Wine prefix, passing stdin and
+# stdout straight through, which is what an MCP server needs.
+exec flatpak run --env=WINEDEBUG=-all "${VINEGAR}" exec "${exe}" "$@"

@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=PeanutOS taskbar apps
+Comment=Pins Roblox Studio and Roblox to the taskbar once PeanutOS has installed them
+Exec=/usr/libexec/peanutos-pin-apps
+OnlyShowIn=KDE;
+NoDisplay=true
+X-KDE-autostart-phase=2

@@ -1,0 +1,113 @@
+#!/usr/bin/bash
+#
+# Pins Roblox Studio (Vinegar) and Roblox (Sober) to the taskbar, right after Steam, once per
+# account and as soon as PeanutOS has installed them (peanutos-flatpaks.service). Runs at login
+# (/etc/xdg/autostart/peanutos-pin-apps.desktop). Once they're pinned, unpinning them sticks.
+
+PIN_VERSION=1
+APPS=(org.vinegarhq.Vinegar org.vinegarhq.Sober)  # in taskbar order: Studio, then the player
+AFTER="applications:steam.desktop"
+
+STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/peanutos"
+STAMP="${STATE_DIR}/roblox-pins-v${PIN_VERSION}"
+DONE_LIST="${PEANUTOS_FLATPAKS_DONE:-/var/lib/peanutos/flatpaks-done}"
+APP_DIRS=("${XDG_DATA_HOME:-$HOME/.local/share}/flatpak/exports/share/applications"
+          "${PEANUTOS_SYSTEM_APPS:-/var/lib/flatpak/exports/share/applications}")
+WAIT_ROUNDS="${PEANUTOS_PIN_WAIT_ROUNDS:-180}"  # 180 x 15 s = 45 minutes for a first download
+WAIT_SECONDS="${PEANUTOS_PIN_WAIT_SECONDS:-15}"
+
+[[ -f "${STAMP}" ]] && exit 0
+[[ "${XDG_CURRENT_DESKTOP:-}" == *KDE* ]] || exit 0
+
+have_app() {
+    local dir
+    for dir in "${APP_DIRS[@]}"; do
+        [[ -f "${dir}/$1.desktop" ]] && return 0
+    done
+    return 1
+}
+
+all_present() {
+    local app
+    for app in "${APPS[@]}"; do have_app "${app}" || return 1; done
+}
+
+# Wait for PeanutOS to finish installing them.
+for ((i = 0; i < WAIT_ROUNDS; i++)); do
+    all_present && break
+    sleep "${WAIT_SECONDS}"
+done
+
+present=()
+for app in "${APPS[@]}"; do
+    have_app "${app}" && present+=("\"applications:${app}.desktop\"")
+done
+[[ ${#present[@]} -eq 0 ]] && exit 0
+
+shell_is_up() {
+    gdbus call --session --dest org.freedesktop.DBus --object-path /org/freedesktop/DBus \
+        --method org.freedesktop.DBus.NameHasOwner org.kde.plasmashell 2>/dev/null | grep -q true
+}
+for _ in $(seq 1 120); do
+    shell_is_up && break
+    sleep 1
+done
+shell_is_up || exit 0
+# Let the look setup finish first: it can rebuild the taskbar.
+while pgrep -u "$(id -u)" -f /usr/libexec/peanutos-apply-look >/dev/null; do sleep 2; done
+sleep 3
+
+LAUNCHERS="[$(IFS=,; echo "${present[*]}")]"
+read -r -d '' SCRIPT <<EOF
+(function () {
+    var add = ${LAUNCHERS};
+    var allPanels = panels();
+    for (var i = 0; i < allPanels.length; ++i) {
+        var widgets = allPanels[i].widgets();
+        for (var j = 0; j < widgets.length; ++j) {
+            var widget = widgets[j];
+            if (widget.type !== "org.kde.plasma.icontasks" && widget.type !== "org.kde.plasma.taskmanager") {
+                continue;
+            }
+            widget.currentConfigGroup = ["General"];
+            var launchers = widget.readConfig("launchers", []);
+            if (typeof launchers === "string") {
+                launchers = launchers.length ? launchers.split(",") : [];
+            }
+            var at = launchers.indexOf("${AFTER}");
+            at = at === -1 ? launchers.length : at + 1;
+            var changed = false;
+            for (var k = 0; k < add.length; ++k) {
+                var found = launchers.indexOf(add[k]);
+                if (found === -1) {
+                    launchers.splice(at, 0, add[k]);
+                    at += 1;
+                    changed = true;
+                } else {
+                    at = found + 1;
+                }
+            }
+            if (changed) {
+                widget.writeConfig("launchers", launchers);
+                widget.reloadConfig();
+            }
+        }
+    }
+})();
+EOF
+
+if ! gdbus call --session --dest org.kde.plasmashell --object-path /PlasmaShell \
+    --method org.kde.PlasmaShell.evaluateScript "${SCRIPT}" >/dev/null; then
+    echo "PeanutOS: couldn't pin the Roblox apps to the taskbar" >&2
+    exit 0
+fi
+
+# Done for good once both are pinned, or once PeanutOS has handled both (one may have been removed).
+handled=1
+for app in "${APPS[@]}"; do
+    have_app "${app}" || grep -qxF "${app}" "${DONE_LIST}" 2>/dev/null || handled=0
+done
+if ((handled)); then
+    mkdir -p "${STATE_DIR}"
+    touch "${STAMP}"
+fi

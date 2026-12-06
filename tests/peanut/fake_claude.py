@@ -82,7 +82,10 @@ def main():
     model = requested if requested.startswith("claude-") else "claude-opus-5-5"
     if "fallback" in prompt:
         model = "claude-opus-5-5"  # as if the picked model weren't available
-    out({"type": "system", "subtype": "init", "session_id": session, "model": model, "permissionMode": mode, "tools": ["Bash"], "mcp_servers": [{"name": "peanutos", "status": "connected"}]})
+    failed = (os.environ.get("FAKE_MCP_FAILED") or "").split(",")
+    servers = [{"name": name, "status": "failed" if name in failed else "connected"}
+               for name in json.loads(arg("--mcp-config", "{}")).get("mcpServers", {})]
+    out({"type": "system", "subtype": "init", "session_id": session, "model": model, "permissionMode": mode, "tools": ["Bash"], "mcp_servers": servers})
 
     project = os.path.join(os.path.expanduser("~/.claude/projects"), "-fake-peanut-workspace")
     os.makedirs(project, exist_ok=True)

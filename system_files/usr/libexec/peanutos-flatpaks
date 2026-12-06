@@ -1,0 +1,60 @@
+#!/usr/bin/bash
+#
+# Installs the apps listed in /usr/share/peanutos/flatpaks from Flathub, for everyone on this PC.
+# Runs at startup (peanutos-flatpaks.service) and tries again every few minutes until it gets
+# through, for example when the PC isn't online yet.
+#
+# Each app is installed once: /var/lib/peanutos/flatpaks-done remembers it, so an app you remove
+# stays removed. An app someone already installed for themselves (flatpak --user) is left alone.
+
+set -uo pipefail
+
+LIST="${PEANUTOS_FLATPAK_LIST:-/usr/share/peanutos/flatpaks}"
+STATE_DIR="${PEANUTOS_STATE_DIR:-/var/lib/peanutos}"
+DONE="${STATE_DIR}/flatpaks-done"
+HOMES="${PEANUTOS_HOMES:-/var/home /home}"
+
+mkdir -p "${STATE_DIR}"
+touch "${DONE}"
+
+mapfile -t wanted < <(sed -e 's/#.*//' -e 's/[[:space:]]//g' "${LIST}" | grep -v '^$')
+
+installed_by_someone() {
+    local app=$1 home
+    flatpak info --system "${app}" >/dev/null 2>&1 && return 0
+    for home in ${HOMES}; do
+        compgen -G "${home}/*/.local/share/flatpak/app/${app}" >/dev/null && return 0
+    done
+    return 1
+}
+
+todo=()
+for app in "${wanted[@]}"; do
+    grep -qxF "${app}" "${DONE}" && continue
+    if installed_by_someone "${app}"; then
+        echo "${app}" >>"${DONE}"
+    else
+        todo+=("${app}")
+    fi
+done
+if [[ ${#todo[@]} -eq 0 ]]; then
+    echo "PeanutOS apps: nothing to install."
+    exit 0
+fi
+
+# Bazzite turns Flathub on; make sure of it.
+flatpak remote-add --if-not-exists --system flathub /etc/flatpak/remotes.d/flathub.flatpakrepo 2>/dev/null ||
+    flatpak remote-add --if-not-exists --system flathub https://dl.flathub.org/repo/flathub.flatpakrepo || :
+flatpak remote-modify --system --enable flathub || :
+
+failed=0
+for app in "${todo[@]}"; do
+    echo "PeanutOS apps: installing ${app} from Flathub…"
+    if flatpak install --system --noninteractive --assumeyes flathub "${app}"; then
+        echo "${app}" >>"${DONE}"
+    else
+        echo "PeanutOS apps: couldn't install ${app} yet; trying again later." >&2
+        failed=1
+    fi
+done
+exit "${failed}"

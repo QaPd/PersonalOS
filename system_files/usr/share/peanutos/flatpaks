@@ -1,0 +1,6 @@
+# Apps PeanutOS installs from Flathub for everyone on the PC (peanutos-flatpaks.service).
+# Each one is installed once. If you remove one later, PeanutOS leaves it removed.
+# One app ID per line; "#" starts a comment.
+
+org.vinegarhq.Sober     # Roblox: plays Roblox games (runs Roblox's Android app; unofficial, by VinegarHQ)
+org.vinegarhq.Vinegar   # Roblox Studio: installs and runs Studio through Wine (unofficial, by VinegarHQ)

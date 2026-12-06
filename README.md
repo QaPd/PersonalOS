@@ -24,6 +24,7 @@ GitHub rebuilds it every day, so it keeps getting Bazzite's updates, and any upd
 - Terminal (Konsole) in PeanutOS colors, with the peanut in `fastfetch` and PeanutOS welcome text
 - PeanutOS name and peanut logo: About this System, start button
 - **Peanut**, the built-in assistant, powered by Claude (see below)
+- **Roblox and Roblox Studio**, installed for you and pinned to the taskbar (see below)
 - The official Claude app, one click away in the start menu
 - Everything Bazzite already includes: Steam, graphics drivers, media codecs, automatic updates
 
@@ -91,6 +92,31 @@ Peanut runs Claude Code with your own sign-in, on your own PC. That's fine for y
 PeanutOS with other people, Anthropic's rules say apps built on Claude Code should use API keys unless
 Anthropic approves otherwise.
 
+## Roblox and Roblox Studio
+
+Roblox has no Linux version, so PeanutOS installs two unofficial apps by [VinegarHQ](https://vinegarhq.org)
+from Flathub, for everyone on the PC, the first time it starts with internet (`peanutos-flatpaks.service`):
+
+| App | What it is |
+|---|---|
+| **Vinegar** = Roblox Studio | Installs Studio and its own Wine the first time you open it, keeps Studio updated, and opens Studio from the **Edit** buttons on roblox.com and from `.rbxl` files |
+| **Sober** = Roblox | Runs Roblox's Android app natively; the **Play** buttons on roblox.com open it |
+
+Both get pinned to the taskbar next to Steam once they're installed. If you remove one, PeanutOS leaves it removed.
+The list is `system_files/usr/share/peanutos/flatpaks`; check on the download with `systemctl status peanutos-flatpaks`.
+
+**Peanut inside Roblox Studio:** while Studio is open, Peanut connects to Studio's built-in MCP server, so it can read
+and edit scripts, explore your place, run Luau, playtest, insert Creator Store assets and more. Turn it on once in
+Studio: **Assistant → … → Manage MCP Servers → Enable Studio as MCP server**. Peanut doesn't ask before looking
+(reading scripts, the output, the viewport); it asks before changing things. For Claude Code in a terminal:
+
+```bash
+claude mcp add --transport stdio Roblox_Studio -- /usr/bin/peanutos-roblox-studio-mcp
+```
+
+`peanutos-roblox-studio-mcp` does on PeanutOS what Studio's `mcp.bat` does on Windows: it starts Studio's
+`StudioMCP.exe` with Vinegar's Wine. The Hyper-V test VM has no graphics card, so try Studio on the real PC.
+
 ## The Claude app
 
 **Claude** in the start menu installs Anthropic's official Claude app (chat, projects, Cowork and Claude Code).
@@ -130,7 +156,7 @@ Keep `cosign.key` somewhere safe, and never commit it.
 
 | Path | What it is |
 |---|---|
-| `build_files/` | The build steps, run in order: packages, branding, look, boot image |
+| `build_files/` | The build steps, run in order: packages, branding, look, assistant, apps, boot image |
 | `system_files/` | Files copied straight into PeanutOS (logos, theme, settings) |
 | `system_files/usr/share/plasma/look-and-feel/org.peanutos.shell.desktop/` | The PeanutOS Shell look: defaults, taskbar layout, splash screen |
 | `system_files/usr/share/color-schemes/PeanutShell.colors` | The PeanutOS Shell colors |
@@ -140,7 +166,11 @@ Keep `cosign.key` somewhere safe, and never commit it.
 | `system_files/usr/share/konsole/` | Terminal colors and profile |
 | `system_files/usr/share/peanutos/peanut/` | Peanut: window (`peanut.py`), engine (`peanut_core.py`), PeanutOS tools for Claude (`peanut_mcp.py`), interface (`ui/`) |
 | `system_files/usr/bin/peanutos-claude-app` | Installs and updates the official Claude app |
+| `system_files/usr/share/peanutos/flatpaks` | Apps installed from Flathub at startup (Roblox, Roblox Studio) by `usr/libexec/peanutos-flatpaks` |
+| `system_files/usr/libexec/peanutos-pin-apps` | Pins Roblox Studio and Roblox to each taskbar once they're installed |
+| `system_files/usr/bin/peanutos-roblox-studio-mcp` | Roblox Studio's MCP server (through Vinegar's Wine) for Peanut and Claude Code |
 | `tests/peanut/` | Peanut tests with a fake Claude Code: `test_engine.py`, and `ui_check.py` (headless Chrome) |
+| `tests/apps/` | Tests for the app scripts above, with stand-ins for `flatpak` and the desktop |
 | `branding/` | Logo source drawings, plus the scripts that turn them into icons (`make_logo_assets.py`) and the wallpaper, previews and terminal logo (`make_shell_assets.py`) |
 | `.github/workflows/build.yml` | The daily build of both versions |
 | `.github/workflows/build-disk.yml` | Optional: builds a PeanutOS installer ISO when you run it by hand |
@@ -169,7 +199,7 @@ python3 branding/make_cursors.py /tmp/bibata system_files/usr/share/icons/Peanut
 ## Plan
 
 1. Base and branding (done)
-2. Apps: Discord, Spotify, Blender, Godot, LMMS, Prism Launcher, an IDE, plus Roblox Studio and the Roblox player
+2. Apps: Roblox Studio and the Roblox player (done), then Discord, Spotify, Blender, Godot, LMMS, Prism Launcher, an IDE
 3. An original look: theme, taskbar, wallpaper, cursors, boot, login, lock and log-out screens (done), then sounds
 4. Peanut, the PeanutOS assistant, powered by Claude (first version done)
 5. Trial on the real PC, then replace Windows
