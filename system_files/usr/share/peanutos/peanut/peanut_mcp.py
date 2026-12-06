@@ -8,6 +8,7 @@ Tools
   peanutos_update  check for a newer PeanutOS, or download it (asks for your password)
   open_app         open an app, a file or a web page
   show             show a file in Peanut's window: pictures in the chat, pages and documents beside it
+  computer         click, type, scroll and press keys (through KDE's remote control permission)
 
 Speaks MCP (newline-delimited JSON-RPC 2.0) on stdin/stdout. Standard library only, plus GdkPixbuf
 to shrink screenshots.
@@ -134,6 +135,30 @@ def shrink_image(path, max_width):
         return f.read(), "image/png", 0, 0, 0, 0
 
 
+def screen_file():
+    runtime = os.environ.get("XDG_RUNTIME_DIR") or tempfile.gettempdir()
+    return os.path.join(runtime, "peanut", "screen.json")
+
+
+def save_screen(width, height):
+    """Remember the size of the last whole-screen picture Claude saw: clicks use its pixels."""
+    try:
+        os.makedirs(os.path.dirname(screen_file()), mode=0o700, exist_ok=True)
+        with open(screen_file(), "w") as f:
+            json.dump({"w": width, "h": height, "time": time.time()}, f)
+    except OSError:
+        pass
+
+
+def load_screen():
+    try:
+        with open(screen_file()) as f:
+            info = json.load(f)
+        return info if info.get("w") and info.get("h") else None
+    except (OSError, ValueError):
+        return None
+
+
 def tool_screenshot(args):
     try:
         max_width = int(args.get("max_width") or 1568)
@@ -150,7 +175,12 @@ def tool_screenshot(args):
         if code != 0 or not os.path.getsize(path):
             return [text(f"Couldn't take a screenshot: {output or 'spectacle failed'}")], True
         data, mime, w, h, ow, oh = shrink_image(path, max_width)
-        note = f"Screenshot ({which})" + (f", {w}x{h} scaled from {ow}x{oh}" if ow else "") + "."
+        if which == "screen":
+            if not w:
+                w, h = png_size(data)
+            if w and h:
+                save_screen(w, h)
+        note = f"Screenshot ({which})" + (f", {w}x{h} scaled from {ow}x{oh}" if ow else (f", {w}x{h}" if w else "")) + "."
         return [{"type": "image", "data": base64.b64encode(data).decode(), "mimeType": mime}, text(note)], False
     finally:
         try:
@@ -367,6 +397,36 @@ def tool_open_app(args):
     return [text(f"Opened {name} ({os.path.basename(desktop_file)})")], False
 
 
+def png_size(data):
+    if data[:8] == b"\x89PNG\r\n\x1a\n" and len(data) >= 24:
+        return int.from_bytes(data[16:20], "big"), int.from_bytes(data[20:24], "big")
+    return 0, 0
+
+
+# --- computer: mouse and keyboard ---------------------------------------------------------------
+
+POINTER_ACTIONS = ("click", "double_click", "right_click", "middle_click", "move", "drag", "scroll")
+
+
+def tool_computer(args):
+    action = str(args.get("action") or "")
+    screen = load_screen()
+    if action in POINTER_ACTIONS and not screen:
+        shot, failed = tool_screenshot({"area": "screen"})
+        if failed:
+            return shot, True
+        return [text("Nothing happened yet: here's the screen. Use coordinates from this picture.")] + shot, True
+    request = {"type": "computer", **{k: v for k, v in args.items() if k != "type"}}
+    if screen:
+        request.update(image_w=screen["w"], image_h=screen["h"])
+    answer = ask_peanut(request)
+    if not answer.get("ok"):
+        return [text(answer.get("text") or answer.get("message") or "That didn't work.")], True
+    time.sleep(0.7)  # let the screen catch up, then show Claude what happened
+    shot, failed = tool_screenshot({"area": "screen"})
+    return [text(answer.get("text", "Done."))] + ([] if failed else shot), False
+
+
 # --- show ----------------------------------------------------------------------------------------
 
 def tool_show(args):
@@ -439,6 +499,30 @@ TOOLS = {
                 "title": {"type": "string", "description": "Short title for the preview (default: the file name)"},
             },
             "required": ["path"],
+        },
+    },
+    "computer": {
+        "handler": tool_computer,
+        "description": (
+            "Use the mouse and keyboard on the person's screen, for things you can't do with commands, files or "
+            "another tool. Take a screenshot (area 'screen') first and give x and y in that picture's pixels; each "
+            "action answers with a fresh screenshot. Actions: click, double_click, right_click, middle_click, move "
+            "(x, y); drag (x, y to to_x, to_y); scroll (x, y, direction up/down/left/right, amount in steps); type "
+            "(text); key (keys like 'ctrl+s', 'alt+tab', 'enter', 'super'). The first time, KDE asks the person to "
+            "allow remote control. Never type passwords or payment details."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "action": {"type": "string", "enum": ["click", "double_click", "right_click", "middle_click", "move", "drag", "scroll", "type", "key"]},
+                "x": {"type": "number"}, "y": {"type": "number"},
+                "to_x": {"type": "number"}, "to_y": {"type": "number"},
+                "direction": {"type": "string", "enum": ["up", "down", "left", "right"]},
+                "amount": {"type": "integer", "description": "Scroll steps (default 3)"},
+                "text": {"type": "string"},
+                "keys": {"type": "string"},
+            },
+            "required": ["action"],
         },
     },
     "open_app": {

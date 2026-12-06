@@ -95,6 +95,10 @@ Like the Claude app, Peanut can also:
 - **Show things in the chat**: screenshots and pictures appear inline, and what Peanut makes (web pages, little apps,
   charts, SVG drawings, Markdown documents) opens in a preview panel next to the chat. Pages there run in a sandbox
   that can't reach Peanut or open windows.
+- **Click and type**: Peanut can use the mouse and keyboard (click, drag, scroll, type, press keys) through
+  KDE's own remote control permission, the way remote-desktop apps do. The first time, KDE asks you to allow
+  it (share all screens); KDE shows while it's on, and Peanut lets go after 10 minutes without using it. In
+  Ask mode every action asks first (or **Always allow in this chat**); in Look mode it's off.
 - **Follow you to your phone**: **On your phone** at the top opens the chat in Claude Code with
   [Remote Control](https://code.claude.com/docs/en/remote-control) in a terminal window. Then pick it up in the
   Claude app (Code tab) or at claude.ai/code, where **Share** also makes a link for other people. The work
@@ -176,12 +180,12 @@ Keep `cosign.key` somewhere safe, and never commit it.
 | `system_files/usr/share/peanutos/logout/` | The log-out popup (installed over KDE's by `build_files/30-look.sh`) |
 | `system_files/usr/share/plymouth/themes/peanutos/` | The boot screen |
 | `system_files/usr/share/konsole/` | Terminal colors and profile |
-| `system_files/usr/share/peanutos/peanut/` | Peanut: window (`peanut.py`), engine (`peanut_core.py`), PeanutOS tools for Claude (`peanut_mcp.py`), interface (`ui/`) |
+| `system_files/usr/share/peanutos/peanut/` | Peanut: window (`peanut.py`), engine (`peanut_core.py`), PeanutOS tools for Claude (`peanut_mcp.py`), mouse and keyboard (`peanut_computer.py`), interface (`ui/`) |
 | `system_files/usr/bin/peanutos-claude-app` | Installs and updates the official Claude app |
 | `system_files/usr/share/peanutos/flatpaks` | Apps installed from Flathub at startup (Roblox, Roblox Studio) by `usr/libexec/peanutos-flatpaks` |
 | `system_files/usr/libexec/peanutos-pin-apps` | Pins Roblox Studio and Roblox to each taskbar once they're installed |
 | `system_files/usr/bin/peanutos-roblox-studio-mcp` | Roblox Studio's MCP server (through Vinegar's Wine) for Peanut and Claude Code |
-| `tests/peanut/` | Peanut tests with a fake Claude Code: `test_engine.py`, and `ui_check.py` (headless Chrome) |
+| `tests/peanut/` | Peanut tests with a fake Claude Code: `test_engine.py`, `test_computer.py` (pretend KDE remote control), and `ui_check.py` (headless Chrome) |
 | `tests/apps/` | Tests for the app scripts above, with stand-ins for `flatpak` and the desktop |
 | `branding/` | Logo source drawings, plus the scripts that turn them into icons (`make_logo_assets.py`) and the wallpaper, previews and terminal logo (`make_shell_assets.py`) |
 | `.github/workflows/build.yml` | The daily build of both versions |

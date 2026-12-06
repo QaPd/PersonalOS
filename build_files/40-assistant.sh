@@ -24,7 +24,7 @@ assert hasattr(tarfile, "data_filter"), "Python needs tarfile.data_filter"
 print("Peanut's Python, GTK and WebKit are present")
 PY
 for script in /usr/share/peanutos/peanut/peanut.py /usr/share/peanutos/peanut/peanut_core.py \
-    /usr/share/peanutos/peanut/peanut_mcp.py /usr/bin/peanutos-claude-app; do
+    /usr/share/peanutos/peanut/peanut_mcp.py /usr/share/peanutos/peanut/peanut_computer.py /usr/bin/peanutos-claude-app; do
     python3 -c 'import sys; compile(open(sys.argv[1]).read(), sys.argv[1], "exec")' "${script}"
 done
 for tool in spectacle skopeo gpg gpgv pkexec konsole; do

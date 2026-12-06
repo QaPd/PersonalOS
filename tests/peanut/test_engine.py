@@ -50,7 +50,7 @@ class Recorder:
             self.seen.append(ev)
             if ev.get("type") == kind and (where is None or where(ev)):
                 return ev
-        raise AssertionError(f"no {kind} event; saw {[e.get('type') for e in self.seen[-25:]]}")
+        raise AssertionError(f"no {kind} event; saw {[e.get('type') for e in self.seen[-25:]]}; notices: {[e.get('text') for e in self.seen[-25:] if e.get('type') == 'notice']}")
 
     def drain(self):
         out = []
@@ -364,7 +364,39 @@ def main():
     rec.wait("history")  # it reloads the chat to show what happened on the phone
     print("ok  on your phone: opens Remote Control for this chat, blocks sending until it's closed")
 
-    # 15. Signed out shows setup
+    # 15. Mouse and keyboard: requests from the computer tool reach the controller; KDE's token stays private
+    import peanut_computer
+
+    class FakePortal:
+        session = None
+
+        def open(self, token):
+            self.session = "/s"
+            self.calls = [("open", token)]
+            return [{"node": 7, "x": 0, "y": 0, "w": 1000, "h": 500}], "kde-token"
+
+        def close(self):
+            self.session = None
+
+        def __getattr__(self, name):
+            return lambda *args: self.calls.append((name, *args))
+
+    engine.computer = peanut_computer.Computer(engine._rd_token, engine._save_rd_token, portal_factory=FakePortal, sleep=lambda _s: None)
+    answer = ask_socket({"type": "computer", "action": "click", "x": 50, "y": 25, "image_w": 100, "image_h": 50})
+    assert answer == {"ok": True, "text": "Click at (50, 25)."}, answer
+    assert engine.computer.portal.calls[:2] == [("open", ""), ("move", 7, 500.0, 250.0)], engine.computer.portal.calls
+    assert engine.settings["remote_desktop_token"] == "kde-token" and "remote_desktop_token" not in engine.state_event()["settings"]
+    assert not ask_socket({"type": "computer", "action": "click", "x": 500, "y": 25, "image_w": 100, "image_h": 50})["ok"]
+    with engine.lock:
+        engine.turn = {"stopped": False, "mode": "look"}
+    assert "isn't allowed" in ask_socket({"type": "computer", "action": "key", "keys": "enter"})["text"]
+    with engine.lock:
+        engine.turn = None
+    assert peanut_core.describe_request("mcp__peanutos__computer", {"action": "type", "text": "hello"}) == ("Type “hello”", "hello", False)
+    assert peanut_core.describe_tool("mcp__peanutos__computer", {"action": "click", "x": 3, "y": 4})[0] == "Clicked at (3, 4) on the screen"
+    print("ok  mouse and keyboard: reach the controller, never in Look mode, token kept from the window")
+
+    # 16. Signed out shows setup
     os.environ["FAKE_CLAUDE_LOGGED_OUT"] = "1"
     engine.handle({"type": "hello"})
     state = rec.wait("state")

@@ -285,6 +285,8 @@ def describe_tool(name, args):
         tool = name.split("__", 2)[2]
         title = STUDIO_WORDS.get(tool, (f"Used {tool.replace('_', ' ')} in Roblox Studio",))[0]
         return title, studio_detail(tool, args)
+    if name == "mcp__peanutos__computer":
+        return computer_words(args, done=True), ""
     if name.startswith("mcp__peanutos__"):
         tool = name.split("__", 2)[2]
         if tool == "screenshot":
@@ -318,6 +320,9 @@ def describe_request(name, args):
         return "Search the web", str(args.get("query", "")), False
     if name == "ExitPlanMode":
         return "Peanut has a plan. Go ahead?", str(args.get("plan", "")), False
+    if name == "mcp__peanutos__computer":
+        typed = str(args.get("text") or "") if args.get("action") == "type" else ""
+        return computer_words(args, done=False), typed, False
     if name == "mcp__peanutos__peanutos_update":
         if args.get("action") == "install":
             return "Download the new PeanutOS (asks for your password)", "", True
@@ -331,6 +336,28 @@ def describe_request(name, args):
         tool = parts[2] if len(parts) == 3 else name
         return f"Use {tool.replace('_', ' ')} ({parts[1] if len(parts) == 3 else 'connector'})", short(json.dumps(args), 800), False
     return f"Use {name}", short(json.dumps(args), 800), False
+
+
+def computer_words(args, done):
+    """'Clicked at (512, 300)' / 'Click at (512, 300)', and so on."""
+    action = str(args.get("action") or "")
+    at = f"({args.get('x', '?')}, {args.get('y', '?')})"
+    words = {
+        "click": ("Clicked at", "Click at"), "double_click": ("Double-clicked at", "Double-click at"),
+        "right_click": ("Right-clicked at", "Right-click at"), "middle_click": ("Middle-clicked at", "Middle-click at"),
+        "move": ("Moved the pointer to", "Move the pointer to"),
+    }
+    if action in words:
+        return f"{words[action][0 if done else 1]} {at} on the screen"
+    if action == "drag":
+        return f"{'Dragged' if done else 'Drag'} from {at} to ({args.get('to_x', '?')}, {args.get('to_y', '?')})"
+    if action == "scroll":
+        return f"{'Scrolled' if done else 'Scroll'} {args.get('direction') or 'down'} at {at}"
+    if action == "type":
+        return f"{'Typed' if done else 'Type'} “{short(args.get('text'), 60)}”"
+    if action == "key":
+        return f"{'Pressed' if done else 'Press'} {short(args.get('keys'), 40)}"
+    return f"{'Used' if done else 'Use'} the mouse and keyboard"
 
 
 def studio_detail(tool, args):
@@ -509,6 +536,7 @@ class Peanut:
         self.always = {}
         self.previews = set()
         self.remote = {}
+        self.computer = None
         self.studio_connected = False
         self.inbox = queue.Queue()
         threading.Thread(target=self._worker, daemon=True).start()
@@ -596,7 +624,7 @@ class Peanut:
         elif kind == "set_effort" and msg.get("effort", "") in ("",) + EFFORTS:
             self.settings["effort"] = msg.get("effort", "")
             self._save(self.settings_path, self.settings)
-            self.emit({"type": "settings", "settings": dict(self.settings)})
+            self.emit({"type": "settings", "settings": self.public_settings()})
         elif kind == "setup":
             self.setup_action(str(msg.get("action", "")))
         elif kind == "open_link":
@@ -684,6 +712,33 @@ class Peanut:
         where = "in the chat" if info["kind"] == "image" else "in a preview next to the chat"
         return f"Showed {info['name']} to the person {where}."
 
+    # --- mouse and keyboard (see peanut_computer.py) -------------------------------------------
+
+    def computer_action(self, request):
+        """One mouse or keyboard action from the computer tool, already approved by Claude Code."""
+        with self.lock:
+            turn = self.turn
+        if turn is not None and (turn["stopped"] or turn["mode"] == "look"):
+            return {"ok": False, "text": "Peanut isn't allowed to use the mouse and keyboard right now."}
+        if self.computer is None:
+            import peanut_computer
+            self.computer = peanut_computer.Computer(self._rd_token, self._save_rd_token)
+        try:
+            return {"ok": True, "text": self.computer.do(request)}
+        except Exception as exc:  # ComputerError carries a sentence for Claude; anything else too
+            return {"ok": False, "text": str(exc) or "The mouse and keyboard didn't respond."}
+
+    def public_settings(self):
+        """Settings the window may see (not KDE's remote control token)."""
+        return {k: v for k, v in self.settings.items() if k != "remote_desktop_token"}
+
+    def _rd_token(self):
+        return str(self.settings.get("remote_desktop_token") or "")
+
+    def _save_rd_token(self, token):
+        self.settings["remote_desktop_token"] = token
+        self._save(self.settings_path, self.settings)
+
     def preview_allowed(self, url):
         """Whether the window may load this file in its preview panel (the page asks for these)."""
         with self.lock:
@@ -699,7 +754,7 @@ class Peanut:
         else:
             self.settings["model"] = model
             self._save(self.settings_path, self.settings)
-        self.emit({"type": "settings", "settings": dict(self.settings)})
+        self.emit({"type": "settings", "settings": self.public_settings()})
 
     def _idle(self):
         if self.proc:
@@ -734,7 +789,7 @@ class Peanut:
         return {
             "type": "state",
             "setup": self.setup_state(),
-            "settings": dict(self.settings),
+            "settings": self.public_settings(),
             "models": [dict(choice, efforts=list(choice["efforts"])) for choice in MODEL_CHOICES],
             "conversations": conversations,
             "current": self.current,
@@ -1109,7 +1164,7 @@ class Peanut:
             if self.settings.get("default_is") != model_name(used):
                 self.settings["default_is"] = model_name(used)
                 self._save(self.settings_path, self.settings)
-                self.emit({"type": "settings", "settings": dict(self.settings)})
+                self.emit({"type": "settings", "settings": self.public_settings()})
             return
         picked = model_info(requested)
         if not picked.get("custom") and requested.startswith("claude-"):
@@ -1171,6 +1226,8 @@ class Peanut:
 
     def shutdown(self):
         self.stop()
+        if self.computer is not None:
+            self.computer.close()
         try:
             self.server.close()
             os.unlink(self.socket_path)
@@ -1220,6 +1277,8 @@ class Peanut:
             request = request if isinstance(request, dict) else {}
             if request.get("type") == "show":
                 answer = {"text": self.show_file(str(request.get("path", "")), str(request.get("title", "")), from_tool=True)}
+            elif request.get("type") == "computer":
+                answer = self.computer_action(request)
             else:
                 answer = self.decide(request)
             try:
