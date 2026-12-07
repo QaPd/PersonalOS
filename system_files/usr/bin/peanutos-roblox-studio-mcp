@@ -11,7 +11,10 @@
 # Turn it on in Studio first: Assistant > ... > Manage MCP Servers > Enable Studio as MCP server.
 
 VINEGAR=org.vinegarhq.Vinegar
-VERSIONS="${PEANUTOS_VINEGAR_VERSIONS:-${HOME}/.var/app/${VINEGAR}/data/vinegar/versions}"
+DATA="${PEANUTOS_VINEGAR_DATA:-${HOME}/.var/app/${VINEGAR}/data/vinegar}"
+VERSIONS="${PEANUTOS_VINEGAR_VERSIONS:-${DATA}/versions}"
+WINE="${DATA}/kombucha/bin/wine"
+PREFIX="${DATA}/prefixes/studio"
 
 # The newest Studio that Vinegar installed.
 exe=""
@@ -27,6 +30,14 @@ if [[ -z "${exe}" ]]; then
     exit 1
 fi
 
-# "vinegar exec" runs a program with Vinegar's Wine in Studio's Wine prefix, passing stdin and
-# stdout straight through, which is what an MCP server needs.
-exec flatpak run --env=WINEDEBUG=-all "${VINEGAR}" exec "${exe}" "$@"
+# Run StudioMCP.exe with Vinegar's own Wine in Studio's Wine prefix, passing stdin and stdout
+# straight through, which is what an MCP server needs. Not "flatpak run org.vinegarhq.Vinegar exec":
+# Vinegar is a single-instance app, so while it's open (always, when Studio is) the arguments go to
+# the running Vinegar, which takes them as "launch Studio" and opens another Studio every time.
+# Instead, join the running Vinegar sandbox, so StudioMCP shares Studio's wineserver; with no Vinegar
+# running, start Vinegar's Wine in a sandbox of its own.
+instance="$(flatpak ps --columns=instance,application 2>/dev/null | awk -v app="${VINEGAR}" '$2 == app { print $1; exit }')"
+if [[ -n "${instance}" ]]; then
+    exec flatpak enter "${instance}" env WINEPREFIX="${PREFIX}" WINEDEBUG=-all "${WINE}" "${exe}" "$@"
+fi
+exec flatpak run --command="${WINE}" --env=WINEPREFIX="${PREFIX}" --env=WINEDEBUG=-all "${VINEGAR}" "${exe}" "$@"

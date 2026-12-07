@@ -32,7 +32,8 @@ echo "$*" >> "$FAKE_LOG"
 case "$1" in
   info) [[ " $FAKE_SYSTEM_APPS " == *" ${@: -1} "* ]] ;;
   install) [[ " $FAKE_FAIL " != *" ${@: -1} "* ]] ;;
-  run) printf '%s\\n' "$@" ;;
+  run|enter) printf '%s\\n' "$@" ;;
+  ps) [[ -n "$FAKE_VINEGAR_INSTANCE" ]] && printf '%s\\t%s\\n' "$FAKE_VINEGAR_INSTANCE" org.vinegarhq.Vinegar ;;
   *) exit 0 ;;
 esac
 """, 0o755)
@@ -158,8 +159,10 @@ def test_pins(root, env):
 
 
 def test_studio_mcp(root, env):
-    versions = os.path.join(root, "vinegar/versions")
-    env = dict(env, PEANUTOS_VINEGAR_VERSIONS=versions)
+    data = os.path.join(root, "vinegar")
+    versions = os.path.join(data, "versions")
+    wine, prefix = os.path.join(data, "kombucha/bin/wine"), os.path.join(data, "prefixes/studio")
+    env = dict(env, PEANUTOS_VINEGAR_DATA=data)
     proc = run(STUDIO_MCP, env, check=False)
     assert proc.returncode == 1 and "Open Vinegar once" in proc.stderr, proc
     old = os.path.join(versions, "version-aaa/StudioMCP.exe")
@@ -168,8 +171,12 @@ def test_studio_mcp(root, env):
     write(old, "old")
     os.utime(old, (1_000_000_000, 1_000_000_000))
     proc = run(STUDIO_MCP, env)
-    assert proc.stdout.splitlines() == ["run", "--env=WINEDEBUG=-all", "org.vinegarhq.Vinegar", "exec", new], proc.stdout
-    print("ok  studio mcp: runs the newest StudioMCP.exe through Vinegar's Wine")
+    assert proc.stdout.splitlines() == ["run", f"--command={wine}", f"--env=WINEPREFIX={prefix}", "--env=WINEDEBUG=-all",
+                                        "org.vinegarhq.Vinegar", new], proc.stdout
+    # With Vinegar open, join its sandbox: never pass arguments to Vinegar itself, or it opens another Studio.
+    proc = run(STUDIO_MCP, dict(env, FAKE_VINEGAR_INSTANCE="12345"))
+    assert proc.stdout.splitlines() == ["enter", "12345", "env", f"WINEPREFIX={prefix}", "WINEDEBUG=-all", wine, new], proc.stdout
+    print("ok  studio mcp: runs the newest StudioMCP.exe with Vinegar's Wine, without opening Studio")
 
 
 def main():
