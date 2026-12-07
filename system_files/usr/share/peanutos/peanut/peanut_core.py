@@ -1014,7 +1014,7 @@ class Peanut:
                 "text": text or ", ".join(info["name"] for info in files),
                 "session": self.current, "started_session": self.current,
                 "conv_key": self.current or "new-" + uuid.uuid4().hex,
-                "counter": 0, "streamed": False, "stderr": [], "result": None, "stopped": False,
+                "counter": 0, "streamed": False, "msgs": {}, "cur_msg": None, "stderr": [], "result": None, "stopped": False,
                 "studio": studio_mcp_ready(),
             }
             try:
@@ -1093,9 +1093,19 @@ class Peanut:
             if etype == "message_start":
                 turn["counter"] += 1
                 turn["streamed"] = True
+                # Remember which segment numbers this API message's text blocks streamed under, so the
+                # final "assistant" messages (Claude Code sends one per content block, each with the
+                # block at index 0) can be matched to them instead of drawn a second time.
+                mid = (event.get("message") or {}).get("id")
+                turn["cur_msg"] = mid
+                if mid:
+                    turn["msgs"][mid] = {"counter": turn["counter"], "texts": [], "used": 0}
             elif etype == "content_block_start":
                 block = event.get("content_block") or {}
                 if block.get("type") == "text":
+                    info = turn["msgs"].get(turn["cur_msg"])
+                    if info is not None:
+                        info["texts"].append(event.get("index", 0))
                     self.emit({"type": "text_start", "turn": tid, "seg": f"{turn['counter']}:{event.get('index', 0)}"})
                 elif block.get("type") == "tool_use":
                     self.emit({"type": "tool_start", "turn": tid, "id": block.get("id"), "title": "Working…", "detail": "", "pending": True})
@@ -1108,14 +1118,28 @@ class Peanut:
             return
         if kind == "assistant":
             parent = msg.get("parent_tool_use_id")
-            if not parent and not turn["streamed"]:
-                turn["counter"] += 1
+            mid = (msg.get("message") or {}).get("id")
+            info = turn["msgs"].get(mid) if mid and not parent else None
+            if not parent and info is None:
+                if not turn["streamed"]:
+                    turn["counter"] += 1
+                if mid:
+                    # Not streamed: later parts of the same message reuse this number.
+                    info = turn["msgs"][mid] = {"counter": turn["counter"], "texts": [], "used": 0}
             content = (msg.get("message") or {}).get("content") or []
             for index, block in enumerate(content):
                 if not isinstance(block, dict):
                     continue
                 if block.get("type") == "text" and not parent:
-                    self.emit({"type": "text_final", "turn": tid, "seg": f"{turn['counter']}:{index}", "text": block.get("text", "")})
+                    if info is not None and info["used"] < len(info["texts"]):
+                        seg = f"{info['counter']}:{info['texts'][info['used']]}"
+                    elif info is not None:
+                        seg = f"{info['counter']}:final{info['used']}"
+                    else:
+                        seg = f"{turn['counter']}:{index}"
+                    if info is not None:
+                        info["used"] += 1
+                    self.emit({"type": "text_final", "turn": tid, "seg": seg, "text": block.get("text", "")})
                 elif block.get("type") == "tool_use":
                     title, detail = describe_tool(block.get("name", ""), block.get("input"))
                     self.emit({"type": "tool_start", "turn": tid, "id": block.get("id"), "title": title, "detail": detail, "sub": bool(parent)})

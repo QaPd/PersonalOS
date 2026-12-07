@@ -52,6 +52,12 @@ class Recorder:
                 return ev
         raise AssertionError(f"no {kind} event; saw {[e.get('type') for e in self.seen[-25:]]}; notices: {[e.get('text') for e in self.seen[-25:] if e.get('type') == 'notice']}")
 
+    def drain_until(self, kind, timeout=20):
+        """Every event up to and including the next one of this kind."""
+        start = len(self.seen)
+        self.wait(kind, timeout)
+        return self.seen[start:]
+
     def drain(self):
         out = []
         while True:
@@ -186,6 +192,14 @@ def main():
     args = last_args()
     assert flag(args, "--model") == "default" and "--effort" not in args, args
     print("ok  default model named, no effort flag:", engine.settings["default_is"])
+
+    # The final text of a reply that thought first lands in the segment it streamed into (not a second copy)
+    engine.handle({"type": "send", "text": "think first", "mode": "ask"})
+    events = rec.drain_until("turn_end")
+    streamed = {e["seg"] for e in events if e["type"] == "text_delta"}
+    finals = [e["seg"] for e in events if e["type"] == "text_final"]
+    assert streamed == {"1:1"} and finals == ["1:1"], (streamed, finals)
+    print("ok  reply after thinking shown once")
 
     engine.handle({"type": "set_model", "model": "claude-fable-5-2"})
     assert rec.wait("settings")["settings"]["model"] == "default", "credits model needs a yes first"

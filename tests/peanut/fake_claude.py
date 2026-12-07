@@ -113,6 +113,23 @@ def main():
         out({"type": "result", "subtype": "success", "is_error": False, "result": "", "session_id": session})
         return 0
 
+    if "think" in prompt:
+        # Like real Claude Code with thinking on: one API message (with an id), a thinking block at
+        # index 0 and the text at index 1, and a separate "assistant" message per block, each with
+        # its one block at index 0.
+        mid = "msg_" + uuid.uuid4().hex[:12]
+        out({"type": "stream_event", "event": {"type": "message_start", "message": {"id": mid}}, "parent_tool_use_id": None})
+        out({"type": "stream_event", "event": {"type": "content_block_start", "index": 0, "content_block": {"type": "thinking", "thinking": ""}}, "parent_tool_use_id": None})
+        out({"type": "stream_event", "event": {"type": "content_block_stop", "index": 0}, "parent_tool_use_id": None})
+        out({"type": "assistant", "message": {"id": mid, "role": "assistant", "content": [{"type": "thinking", "thinking": "Hmm."}]}, "parent_tool_use_id": None, "session_id": session})
+        stream_text("Thought about it.", index=1)
+        done = {"type": "assistant", "message": {"id": mid, "role": "assistant", "content": [{"type": "text", "text": "Thought about it."}]}, "parent_tool_use_id": None, "session_id": session}
+        out(done)
+        transcript.write(json.dumps(done) + "\n")
+        transcript.close()
+        out({"type": "result", "subtype": "success", "is_error": False, "result": "Thought about it.", "session_id": session})
+        return 0
+
     if "quick" in prompt:
         out({"type": "stream_event", "event": {"type": "message_start", "message": {}}, "parent_tool_use_id": None})
         stream_text("Done.")
